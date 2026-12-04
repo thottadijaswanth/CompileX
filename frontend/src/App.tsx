@@ -4,9 +4,18 @@ import { useMediaQuery } from './hooks/useMediaQuery';
 import { isExecutionActive, useInteractiveRun } from './hooks/useInteractiveRun';
 import { useTestCases } from './hooks/useTestCases';
 import { detectLanguageFromFilename } from './utils/languages';
+import { getNodePath } from './utils/fileTree';
+import { createId } from './utils/id';
+import {
+  buildProjectZipBlob,
+  downloadTextFile,
+  sanitizeArchiveFolderName,
+  triggerBrowserDownload,
+} from './utils/projectArchive';
 import type {
   BottomPanelTab,
   CursorPosition,
+  ExecutionHistoryEntry,
   MobileViewTab,
   SidebarSection,
 } from './types/ide';
@@ -23,9 +32,12 @@ import {
 } from './components/Editor/CodeEditor';
 import { BottomPanel } from './components/Layout/BottomPanel';
 import { StatusBar } from './components/Layout/StatusBar';
-import { MobileDrawer } from './components/Layout/MobileDrawer';
+import { MobileDrawer, type MobileDrawerTab } from './components/Layout/MobileDrawer';
 import { MobileQuickBar } from './components/Layout/MobileQuickBar';
 import { MobileNavBar } from './components/Layout/MobileNavBar';
+import { MobileDiagnosticsView } from './components/Mobile/MobileDiagnosticsView';
+import { MobileHistoryView } from './components/Mobile/MobileHistoryView';
+import { MobileMoreSheet } from './components/Mobile/MobileMoreSheet';
 import { NewProjectModal } from './components/Common/NewProjectModal';
 import { SettingsModal } from './components/Common/SettingsModal';
 import { InputDialog } from './components/Common/InputDialog';
@@ -71,7 +83,11 @@ const IdeWorkspace: React.FC<{ database?: CompileXDatabase }> = ({ database }) =
   const [consoleFocusNonce, setConsoleFocusNonce] = useState(0);
 
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const [mobileDrawerTab, setMobileDrawerTab] = useState<MobileDrawerTab>('explorer');
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const [mobileView, setMobileView] = useState<MobileViewTab>('editor');
+  const [executionHistory, setExecutionHistory] = useState<ExecutionHistoryEntry[]>([]);
+  const recordedExecIdsRef = useRef<Set<string>>(new Set());
 
   const [showNewProjectModal, setShowNewProjectModal] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
@@ -84,6 +100,72 @@ const IdeWorkspace: React.FC<{ database?: CompileXDatabase }> = ({ database }) =
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', state.settings.theme);
   }, [state.settings.theme]);
+
+  // Adapt cleanly to Android virtual keyboard opening/closing via visualViewport
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const vv = window.visualViewport;
+    if (!vv || !isMobile) {
+      document.documentElement.style.removeProperty('--cx-viewport-height');
+      document.documentElement.classList.remove('cx-keyboard-open');
+      return;
+    }
+    const syncViewport = () => {
+      document.documentElement.style.setProperty('--cx-viewport-height', `${Math.round(vv.height)}px`);
+      const keyboardLikelyOpen = vv.height < window.innerHeight * 0.78;
+      document.documentElement.classList.toggle('cx-keyboard-open', keyboardLikelyOpen);
+    };
+    syncViewport();
+    vv.addEventListener('resize', syncViewport);
+    return () => {
+      vv.removeEventListener('resize', syncViewport);
+      document.documentElement.style.removeProperty('--cx-viewport-height');
+      document.documentElement.classList.remove('cx-keyboard-open');
+    };
+  }, [isMobile]);
+
+  const appendExecutionHistory = useCallback((entry: Omit<ExecutionHistoryEntry, 'id'>) => {
+    if (recordedExecIdsRef.current.has(entry.executionId)) return;
+    recordedExecIdsRef.current.add(entry.executionId);
+    setExecutionHistory((prev) => [{ ...entry, id: createId() }, ...prev].slice(0, 50));
+  }, []);
+
+  // Capture finished Console runs into Execution History automatically
+  useEffect(() => {
+    const execId = runState.executionId;
+    if (!execId || isExecutionActive(runState.status) || runState.status === 'idle') return;
+    const lang =
+      (runState.entryFile ? detectLanguageFromFilename(runState.entryFile) : null) ??
+      activeProject?.defaultLanguage ??
+      'python';
+    const preview = runState.segments
+      .map((s) => s.text)
+      .join('')
+      .slice(0, 600);
+    appendExecutionHistory({
+      executionId: execId,
+      projectId: runState.projectId ?? activeProject?.id ?? 'default',
+      entryFile: runState.entryFile ?? 'Active File',
+      language: lang,
+      status: runState.status,
+      exitCode: runState.exitCode,
+      durationMs: runState.durationMs,
+      outputPreview: preview,
+      origin: 'console',
+      timestamp: Date.now(),
+    });
+  }, [
+    activeProject?.defaultLanguage,
+    activeProject?.id,
+    appendExecutionHistory,
+    runState.durationMs,
+    runState.entryFile,
+    runState.executionId,
+    runState.exitCode,
+    runState.projectId,
+    runState.segments,
+    runState.status,
+  ]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -235,8 +317,13 @@ const IdeWorkspace: React.FC<{ database?: CompileXDatabase }> = ({ database }) =
         canRun={canRun}
         onRun={handleRun}
         onStop={stopRun}
-        onOpenMobileDrawer={() => setMobileDrawerOpen(true)}
+        onOpenMobileDrawer={() => {
+          setMobileMoreOpen(false);
+          setMobileDrawerTab('explorer');
+          setMobileDrawerOpen((open) => !open);
+        }}
         onOpenNewProject={() => setShowNewProjectModal(true)}
+        onOpenNewFile={() => setShowNewFileModal(true)}
         onOpenSettings={() => setShowSettingsModal(true)}
       />
 
@@ -289,18 +376,57 @@ const IdeWorkspace: React.FC<{ database?: CompileXDatabase }> = ({ database }) =
               />
             </div>
 
+            {mobileView === 'debug' && activeProject && (
+              <MobileDiagnosticsView
+                projectId={activeProject.id}
+                projectNodes={activeProjectNodes}
+                activeFilePath={
+                  activeFile ? getNodePath(activeProjectNodes, activeFile.id) || activeFile.name : null
+                }
+                language={getEffectiveLanguage()}
+                runState={runState}
+                onBackToEditor={() => setMobileView('editor')}
+                onOpenConsole={() => setMobileView('console')}
+              />
+            )}
+
+            {mobileView === 'history' && (
+              <MobileHistoryView
+                entries={executionHistory.filter(
+                  (e) => !activeProject || e.projectId === activeProject.id,
+                )}
+                onClear={() => setExecutionHistory([])}
+                onBackToEditor={() => setMobileView('editor')}
+              />
+            )}
+
             <div
               style={{
                 flex: 1,
                 minHeight: 0,
-                display: mobileView === 'editor' ? 'none' : 'flex',
+                display:
+                  mobileView === 'console' ||
+                  mobileView === 'testcases' ||
+                  mobileView === 'terminal'
+                    ? 'flex'
+                    : 'none',
                 flexDirection: 'column',
               }}
             >
               <BottomPanel
                 database={database}
-                activeTab={mobileView === 'editor' ? 'console' : mobileView}
-                collapsed={mobileView === 'editor'}
+                activeTab={
+                  mobileView === 'console' ||
+                  mobileView === 'testcases' ||
+                  mobileView === 'terminal'
+                    ? mobileView
+                    : 'console'
+                }
+                collapsed={
+                  mobileView !== 'console' &&
+                  mobileView !== 'testcases' &&
+                  mobileView !== 'terminal'
+                }
                 height={0}
                 isMobile
                 runState={runState}
@@ -330,6 +456,8 @@ const IdeWorkspace: React.FC<{ database?: CompileXDatabase }> = ({ database }) =
                 onRunAllTestCases={handleRunAll}
                 onSelectTab={(tab) => setMobileView(tab)}
                 onToggleCollapse={() => undefined}
+                onBackToEditor={() => setMobileView('editor')}
+                onRecordTerminalExecution={(entry) => appendExecutionHistory(entry)}
               />
             </div>
           </main>
@@ -337,17 +465,64 @@ const IdeWorkspace: React.FC<{ database?: CompileXDatabase }> = ({ database }) =
           <MobileNavBar
             activeView={mobileView}
             drawerOpen={mobileDrawerOpen}
-            onOpenDrawer={() => setMobileDrawerOpen(true)}
+            moreOpen={mobileMoreOpen}
+            onOpenDrawer={() => {
+              setMobileMoreOpen(false);
+              setMobileDrawerTab('explorer');
+              setMobileDrawerOpen((open) => !open);
+            }}
             onSelectView={(view) => {
               setMobileDrawerOpen(false);
+              setMobileMoreOpen(false);
               setMobileView(view);
+            }}
+            onOpenMore={() => {
+              setMobileDrawerOpen(false);
+              setMobileMoreOpen((open) => !open);
             }}
           />
 
           <MobileDrawer
             open={mobileDrawerOpen}
+            initialTab={mobileDrawerTab}
             onClose={() => setMobileDrawerOpen(false)}
+            onFileOpened={() => setMobileView('editor')}
             onSelectSearchMatch={handleSearchMatch}
+          />
+
+          <MobileMoreSheet
+            open={mobileMoreOpen}
+            theme={state.settings.theme}
+            hasActiveFile={Boolean(activeFile)}
+            activeFileName={activeFile?.name}
+            hasActiveProject={Boolean(activeProject)}
+            onClose={() => setMobileMoreOpen(false)}
+            onOpenEditor={() => setMobileView('editor')}
+            onOpenSearch={() => {
+              setMobileDrawerTab('search');
+              setMobileDrawerOpen(true);
+            }}
+            onOpenProjects={() => {
+              setMobileDrawerTab('projects');
+              setMobileDrawerOpen(true);
+            }}
+            onNewFile={() => setShowNewFileModal(true)}
+            onNewProject={() => setShowNewProjectModal(true)}
+            onDownloadFile={() => {
+              if (activeFile) {
+                downloadTextFile(activeFile.name, activeFile.content ?? '');
+              }
+            }}
+            onExportProjectZip={() => {
+              if (!activeProject) return;
+              void buildProjectZipBlob(activeProject, activeProjectNodes).then((blob) => {
+                triggerBrowserDownload(blob, `${sanitizeArchiveFolderName(activeProject.name)}.zip`);
+              });
+            }}
+            onToggleTheme={() =>
+              updateSettings({ theme: state.settings.theme === 'dark' ? 'light' : 'dark' })
+            }
+            onOpenSettings={() => setShowSettingsModal(true)}
           />
         </>
       ) : (

@@ -1,0 +1,26 @@
+{
+  "name": "CompileX — You code. Your environment. Your rules.",
+  "short_name": "CompileX",
+  "description": "Browser-based multi-language IDE for C, C++, Java, and Python.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#141417",
+  "theme_color": "#18181b",
+  "icons": [
+    {
+      "src": "/favicon-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/favicon-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    },
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

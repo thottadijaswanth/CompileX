@@ -12,19 +12,33 @@ import type {
   BrowserExecStatus,
   BrowserInteractiveSession,
 } from '../../runtime/types';
+import type { LanguageId } from '../../types/ide';
 import { getNodePath } from '../../utils/fileTree';
 
 const MAX_HISTORY_ITEMS = 200;
 const MAX_TRANSCRIPT_CHARS = 80000;
 
+export interface TerminalExecutionRecord {
+  executionId: string;
+  projectId: string;
+  entryFile: string;
+  language: LanguageId;
+  status: BrowserExecStatus;
+  exitCode: number | null;
+  durationMs: number | null;
+  outputPreview: string;
+  origin: 'terminal';
+  timestamp: number;
+}
+
 interface ProjectTerminalProps {
   database?: CompileXDatabase;
   isVisible?: boolean;
+  onRecordExecution?: (entry: TerminalExecutionRecord) => void;
 }
 
 interface ProjectTerminalBuffer {
   transcript: string;
-  fallbackLines: string[];
   cwd: string;
   history: string[];
 }
@@ -32,6 +46,7 @@ interface ProjectTerminalBuffer {
 export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
   database = db,
   isVisible = true,
+  onRecordExecution,
 }) => {
   const {
     activeProject,
@@ -41,7 +56,6 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
   } = useWorkspace();
 
   const [cwd, setCwd] = useState('');
-  const [fallbackLines, setFallbackLines] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [runningStatus, setRunningStatus] = useState<BrowserExecStatus>('idle');
   const [runningLabel, setRunningLabel] = useState<string | null>(null);
@@ -66,6 +80,9 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
 
   const activeProjectNodesRef = useRef(activeProjectNodes);
   activeProjectNodesRef.current = activeProjectNodes;
+
+  const onRecordExecutionRef = useRef(onRecordExecution);
+  onRecordExecutionRef.current = onRecordExecution;
 
   const projectBuffersRef = useRef<Map<string, ProjectTerminalBuffer>>(new Map());
   const activeSessionRef = useRef<BrowserInteractiveSession | null>(null);
@@ -94,7 +111,6 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
     if (!projectId || !chunk) return;
     const prev = projectBuffersRef.current.get(projectId) ?? {
       transcript: '',
-      fallbackLines: [],
       cwd: cwdRef.current,
       history: historyRef.current,
     };
@@ -117,29 +133,6 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
       }
     },
     [appendTranscript],
-  );
-
-  const pushFallbackLine = useCallback(
-    (line: string, targetProjectId: string | null = activeProjectIdRef.current) => {
-      if (!line) return;
-      if (targetProjectId) {
-        const prev = projectBuffersRef.current.get(targetProjectId) ?? {
-          transcript: '',
-          fallbackLines: [],
-          cwd: cwdRef.current,
-          history: historyRef.current,
-        };
-        const updatedFallback = [...prev.fallbackLines, line].slice(-200);
-        projectBuffersRef.current.set(targetProjectId, {
-          ...prev,
-          fallbackLines: updatedFallback,
-        });
-      }
-      if (targetProjectId === activeProjectIdRef.current) {
-        setFallbackLines((prev) => [...prev, line].slice(-200));
-      }
-    },
-    [],
   );
 
   const formatPromptString = (targetCwd: string): string => {
@@ -193,7 +186,6 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
       }
       const prevBuf = projectBuffersRef.current.get(prevProjectId) ?? {
         transcript: '',
-        fallbackLines: [],
         cwd: '',
         history: [],
       };
@@ -218,7 +210,6 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
       cwdRef.current = '';
       historyRef.current = [];
       historyIdxRef.current = 0;
-      setFallbackLines([]);
       termRef.current?.reset();
       return;
     }
@@ -231,7 +222,6 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
       cwdRef.current = existingBuffer.cwd;
       historyRef.current = [...existingBuffer.history];
       historyIdxRef.current = existingBuffer.history.length;
-      setFallbackLines(existingBuffer.fallbackLines);
       if (termRef.current) {
         termRef.current.reset();
         termRef.current.write(existingBuffer.transcript);
@@ -257,7 +247,6 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
         cwdRef.current = restoredCwd;
         historyRef.current = [...restoredHistory];
         historyIdxRef.current = restoredHistory.length;
-        setFallbackLines([]);
 
         const banner =
           `\x1b[90mCompileX Workspace Terminal — ${activeProjectNameRef.current}\x1b[0m\r\n` +
@@ -266,7 +255,6 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
 
         projectBuffersRef.current.set(activeProjectId, {
           transcript: fullBanner,
-          fallbackLines: [],
           cwd: restoredCwd,
           history: [...restoredHistory],
         });
@@ -288,11 +276,10 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
       const execId = activeExecIdRef.current;
       if (!session || !execId || session.executionId !== execId) return;
       const payload = `${line}\n`;
-      pushFallbackLine(line);
       appendTranscript(activeProjectIdRef.current, `${line}\r\n`);
       session.writeStdin(payload);
     },
-    [appendTranscript, pushFallbackLine],
+    [appendTranscript],
   );
 
   const runCommand = useCallback(
@@ -302,13 +289,11 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
       const trimmed = raw.trim();
       const currentCwd = cwdRef.current;
 
-      pushFallbackLine(`$ ${raw}`, targetProjectId);
       if (trimmed) {
         appendTranscript(targetProjectId, `${raw}\r\n`);
-      }
-
-      if (!trimmed) {
-        writePrompt(currentCwd, targetProjectId);
+      } else {
+        appendTranscript(targetProjectId, `\r\n`);
+        writePrompt(currentCwd, targetProjectId, false);
         return;
       }
 
@@ -332,10 +317,8 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
 
         if (res.clear) {
           termRef.current?.clear();
-          setFallbackLines([]);
           projectBuffersRef.current.set(targetProjectId, {
             transcript: '',
-            fallbackLines: [],
             cwd: res.cwd,
             history: nextHistory,
           });
@@ -362,11 +345,9 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
 
         if (res.stdout) {
           writeRaw(res.stdout, targetProjectId);
-          pushFallbackLine(res.stdout.trimEnd(), targetProjectId);
         }
         if (res.stderr) {
           writeRaw(`\x1b[91m${res.stderr}\x1b[0m`, targetProjectId);
-          pushFallbackLine(res.stderr.trimEnd(), targetProjectId);
         }
 
         if (res.interactiveRun) {
@@ -383,6 +364,7 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
           stdinBufferRef.current = '';
           setRunningStatus('loading_runtime');
           setRunningLabel(label);
+          let capturedOutput = '';
 
           const runner = getBrowserRunner(language);
           const session = runner.startInteractive(
@@ -409,8 +391,10 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
                 ) {
                   return;
                 }
+                if (capturedOutput.length < 4000) {
+                  capturedOutput += chunk;
+                }
                 writeRaw(chunk, targetProjectId);
-                pushFallbackLine(chunk.trimEnd(), targetProjectId);
               },
               onStderr: (cbExecId, chunk) => {
                 if (
@@ -419,8 +403,10 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
                 ) {
                   return;
                 }
+                if (capturedOutput.length < 4000) {
+                  capturedOutput += chunk;
+                }
                 writeRaw(`\x1b[91m${chunk}\x1b[0m`, targetProjectId);
-                pushFallbackLine(chunk.trimEnd(), targetProjectId);
               },
               onWaitingForInput: (cbExecId) => {
                 if (activeExecIdRef.current !== cbExecId) return;
@@ -433,8 +419,23 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
                   activeSessionRef.current = null;
                 }
                 if (exitRes.truncated) {
-                  writeRaw('\x1b[33m\n[Output truncated: size limit exceeded]\n\x1b[0m', targetProjectId);
+                  writeRaw(
+                    '\x1b[33m\n[Output truncated: size limit exceeded]\n\x1b[0m',
+                    targetProjectId,
+                  );
                 }
+                onRecordExecutionRef.current?.({
+                  executionId: exitRes.executionId,
+                  projectId: targetProjectId,
+                  entryFile,
+                  language,
+                  status: exitRes.status,
+                  exitCode: exitRes.exitCode,
+                  durationMs: exitRes.durationMs,
+                  outputPreview: capturedOutput.slice(0, 600),
+                  origin: 'terminal',
+                  timestamp: Date.now(),
+                });
                 setBusy(false);
                 setRunningStatus(exitRes.status);
                 setRunningLabel(null);
@@ -457,7 +458,6 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
         const msg = err instanceof Error ? err.message : String(err);
         if (activeProjectIdRef.current === targetProjectId) {
           writeRaw(`\x1b[91m${msg}\n\x1b[0m`, targetProjectId);
-          pushFallbackLine(msg, targetProjectId);
           setBusy(false);
           writePrompt(cwdRef.current, targetProjectId);
         }
@@ -469,7 +469,6 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
       createNode,
       deleteNode,
       persistSessionMeta,
-      pushFallbackLine,
       writePrompt,
       writeRaw,
     ],
@@ -510,6 +509,7 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
         lineHeight: 1.45,
         scrollback: 2000,
         convertEol: false,
+        screenReaderMode: true,
         fontFamily: 'var(--font-mono)',
         theme: {
           background: '#0d1117',
@@ -545,6 +545,19 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
         // Ignore fit failure before layout completes
       }
 
+      term.attachCustomKeyEventHandler?.((ev) => {
+        if (
+          (ev.ctrlKey || ev.metaKey) &&
+          ev.key.toLowerCase() === 'c' &&
+          term?.hasSelection() &&
+          !activeSessionRef.current
+        ) {
+          void navigator.clipboard?.writeText(term.getSelection());
+          return false;
+        }
+        return true;
+      });
+
       termRef.current = term;
       fitAddonRef.current = fitAddon;
 
@@ -556,7 +569,7 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
       }
 
       term.onData((data) => {
-        // Handle escape sequences cleanly first
+        // Command history navigation
         if (data === '\x1b[A') {
           if (activeSessionRef.current || busyRef.current) return;
           if (historyRef.current.length > 0 && historyIdxRef.current > 0) {
@@ -583,12 +596,10 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
           return;
         }
 
-        // Ignore unhandled ANSI control sequences (Left/Right/Home/etc.)
         if (data.startsWith('\x1b')) {
           return;
         }
 
-        // Character/paste stream processing (supports pasted text and multi-char chunks)
         for (let i = 0; i < data.length; i += 1) {
           const ch = data[i]!;
 
@@ -706,12 +717,10 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
   }, []);
 
   const handleClear = () => {
-    setFallbackLines([]);
     if (activeProjectId) {
       const prev = projectBuffersRef.current.get(activeProjectId);
       projectBuffersRef.current.set(activeProjectId, {
         transcript: '',
-        fallbackLines: [],
         cwd: cwdRef.current,
         history: prev?.history ?? historyRef.current,
       });
@@ -729,7 +738,6 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
     setCwd('');
     cwdRef.current = '';
     inputBufferRef.current = '';
-    setFallbackLines([]);
     if (activeProjectId) {
       persistSessionMeta(activeProjectId, '', historyRef.current);
     }
@@ -739,7 +747,6 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
       if (activeProjectId) {
         projectBuffersRef.current.set(activeProjectId, {
           transcript: '',
-          fallbackLines: [],
           cwd: '',
           history: historyRef.current,
         });
@@ -759,10 +766,7 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
             <span>cwd: {cwd ? `/${cwd}` : '/'}</span>
           </span>
           {runningLabel && (
-            <span
-              className="cx-term-status"
-              data-testid="terminal-running-indicator"
-            >
+            <span className="cx-term-status" data-testid="terminal-running-indicator">
               <span className="cx-term-status-dot" />
               {runningStatus === 'compiling'
                 ? `compiling ${runningLabel}`
@@ -814,12 +818,6 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
         aria-label="Integrated workspace terminal"
         onClick={() => termRef.current?.focus()}
       />
-
-      <div className="sr-only" aria-live="polite" data-testid="terminal-accessible-log">
-        {fallbackLines.map((line, i) => (
-          <div key={`${i}-${line}`}>{line}</div>
-        ))}
-      </div>
     </div>
   );
 };

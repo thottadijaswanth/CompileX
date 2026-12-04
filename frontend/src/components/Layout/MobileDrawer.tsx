@@ -1,23 +1,33 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Files, FolderKanban, Search, X } from 'lucide-react';
 import { ExplorerPanel } from '../Explorer/ExplorerPanel';
 import { SearchPanel } from '../Explorer/SearchPanel';
 import { ProjectsPanel } from '../Explorer/ProjectsPanel';
 
-type DrawerTab = 'explorer' | 'search' | 'projects';
+export type MobileDrawerTab = 'explorer' | 'search' | 'projects';
 
 interface MobileDrawerProps {
   open: boolean;
+  initialTab?: MobileDrawerTab;
   onClose: () => void;
+  onFileOpened?: () => void;
   onSelectSearchMatch: (fileId: string, lineNumber: number, column: number) => void;
 }
 
 export const MobileDrawer: React.FC<MobileDrawerProps> = ({
   open,
+  initialTab = 'explorer',
   onClose,
+  onFileOpened,
   onSelectSearchMatch,
 }) => {
-  const [tab, setTab] = useState<DrawerTab>('explorer');
+  const [tab, setTab] = useState<MobileDrawerTab>(initialTab);
+
+  useEffect(() => {
+    if (open) {
+      setTab(initialTab);
+    }
+  }, [open, initialTab]);
 
   if (!open) return null;
 
@@ -70,7 +80,14 @@ export const MobileDrawer: React.FC<MobileDrawerProps> = ({
           </button>
         </div>
 
-        {tab === 'explorer' && <ExplorerPanel onFileOpened={onClose} />}
+        {tab === 'explorer' && (
+          <ExplorerPanel
+            onFileOpened={() => {
+              onClose();
+              onFileOpened?.();
+            }}
+          />
+        )}
         {tab === 'search' && (
           <SearchPanel
             onSelectMatch={(fileId, line, col) => {

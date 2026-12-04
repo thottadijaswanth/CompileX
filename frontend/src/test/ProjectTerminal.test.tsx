@@ -16,6 +16,13 @@ vi.mock('@xterm/xterm', () => {
   class MockTerminal {
     loadAddon() {}
     open() {}
+    hasSelection() {
+      return false;
+    }
+    getSelection() {
+      return '';
+    }
+    attachCustomKeyEventHandler() {}
     write(chunk: string) {
       xtermState.written += chunk;
     }
@@ -104,13 +111,13 @@ const PanelPersistenceHarness: React.FC<{ database: CompileXDatabase }> = ({ dat
   );
 };
 
-describe('ProjectTerminal (integrated xterm workspace)', () => {
+describe('ProjectTerminal (single integrated xterm output without duplicate renderer)', () => {
   beforeEach(() => {
     xtermState.onDataHandler = null;
     xtermState.written = '';
   });
 
-  it('executes commands directly in xterm without a duplicate bottom input bar', async () => {
+  it('executes commands directly in xterm with zero duplicate log elements or bottom input bars', async () => {
     const testDb = new CompileXDatabase(`vterm-test-${Date.now()}-${Math.random()}`);
 
     render(
@@ -124,10 +131,11 @@ describe('ProjectTerminal (integrated xterm workspace)', () => {
     });
 
     expect(screen.queryByLabelText('Restricted terminal command input')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('terminal-accessible-log')).not.toBeInTheDocument();
 
     typeTerminalCommand('mkdir practice');
     await waitFor(() => {
-      expect(screen.getByText('$ mkdir practice')).toBeInTheDocument();
+      expect(xtermState.written).toContain('mkdir practice');
     });
 
     typeTerminalCommand('cd practice');
@@ -137,18 +145,22 @@ describe('ProjectTerminal (integrated xterm workspace)', () => {
 
     typeTerminalCommand('cd ../..');
     await waitFor(() => {
-      expect(screen.getByText(/Cannot navigate above project root/i)).toBeInTheDocument();
+      expect(xtermState.written).toMatch(/Cannot navigate above project root/i);
     });
 
     typeTerminalCommand('ls; rm -rf /');
     await waitFor(() => {
-      expect(screen.getByText(/Shell operators/i)).toBeInTheDocument();
+      expect(xtermState.written).toMatch(/Shell operators/i);
     });
+
+    // Verify typed commands are written only once in the terminal buffer (never duplicated)
+    const mkdirOccurrences = xtermState.written.match(/mkdir practice/g) ?? [];
+    expect(mkdirOccurrences.length).toBe(1);
 
     await testDb.delete();
   });
 
-  it('preserves terminal cwd and output across Console/TestCases tab switches and collapse', async () => {
+  it('preserves terminal cwd and transcript across Console/TestCases tab switches and collapse', async () => {
     const testDb = new CompileXDatabase(`vterm-persist-${Date.now()}-${Math.random()}`);
 
     render(
@@ -163,7 +175,7 @@ describe('ProjectTerminal (integrated xterm workspace)', () => {
 
     typeTerminalCommand('mkdir java');
     await waitFor(() => {
-      expect(screen.getByText('$ mkdir java')).toBeInTheDocument();
+      expect(xtermState.written).toContain('mkdir java');
     });
 
     typeTerminalCommand('cd java');
@@ -177,7 +189,7 @@ describe('ProjectTerminal (integrated xterm workspace)', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Terminal' }));
 
     expect(screen.getByTestId('terminal-cwd')).toHaveTextContent('cwd: /java');
-    expect(screen.getByText('$ mkdir java')).toBeInTheDocument();
+    expect(xtermState.written).toContain('mkdir java');
 
     await testDb.delete();
   });

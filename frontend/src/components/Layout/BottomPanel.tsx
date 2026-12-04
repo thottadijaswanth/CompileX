@@ -1,12 +1,15 @@
 import React from 'react';
-import { ChevronDown, ChevronUp, ListChecks, TerminalSquare, Terminal } from 'lucide-react';
+import { ChevronDown, ChevronUp, Code2, ListChecks, TerminalSquare, Terminal } from 'lucide-react';
 import type { BottomPanelTab, TestCase } from '../../types/ide';
 import type { InteractiveRunState } from '../../hooks/useInteractiveRun';
 import type { TestCaseExecutionResult } from '../../utils/testCases';
 import type { CompileXDatabase } from '../../database/db';
 import { InteractiveConsole } from '../Console/InteractiveConsole';
 import { TestCasesPanel } from '../TestCases/TestCasesPanel';
-import { ProjectTerminal } from '../Terminal/ProjectTerminal';
+import {
+  ProjectTerminal,
+  type TerminalExecutionRecord,
+} from '../Terminal/ProjectTerminal';
 
 interface BottomPanelProps {
   database?: CompileXDatabase;
@@ -37,6 +40,8 @@ interface BottomPanelProps {
   onRunAllTestCases: () => void;
   onSelectTab: (tab: BottomPanelTab) => void;
   onToggleCollapse: () => void;
+  onBackToEditor?: () => void;
+  onRecordTerminalExecution?: (entry: TerminalExecutionRecord) => void;
 }
 
 export const BottomPanel: React.FC<BottomPanelProps> = ({
@@ -65,6 +70,8 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
   onRunAllTestCases,
   onSelectTab,
   onToggleCollapse,
+  onBackToEditor,
+  onRecordTerminalExecution,
 }) => {
   const showBody = !collapsed || isMobile;
 
@@ -110,7 +117,19 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
           </button>
         </div>
 
-        {!isMobile && (
+        {isMobile ? (
+          onBackToEditor && (
+            <button
+              type="button"
+              className="cx-btn"
+              style={{ height: 26, padding: '0 8px', fontSize: 11.5 }}
+              onClick={onBackToEditor}
+              aria-label="Back to Editor"
+            >
+              <Code2 size={13} /> Editor
+            </button>
+          )
+        ) : (
           <button
             type="button"
             className="cx-icon-btn"
@@ -185,6 +204,7 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
           <ProjectTerminal
             database={database}
             isVisible={showBody && activeTab === 'terminal'}
+            onRecordExecution={onRecordTerminalExecution}
           />
         </div>
       </div>

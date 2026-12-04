@@ -8,7 +8,27 @@ export type SidebarSection = 'explorer' | 'search' | 'projects' | 'settings';
 
 export type BottomPanelTab = 'console' | 'testcases' | 'terminal';
 
-export type MobileViewTab = 'editor' | 'console' | 'testcases' | 'terminal';
+export type MobileViewTab =
+  | 'editor'
+  | 'console'
+  | 'debug'
+  | 'terminal'
+  | 'testcases'
+  | 'history';
+
+export interface ExecutionHistoryEntry {
+  id: string;
+  executionId: string;
+  projectId: string;
+  entryFile: string;
+  language: LanguageId;
+  status: string;
+  exitCode: number | null;
+  durationMs: number | null;
+  outputPreview: string;
+  origin: 'console' | 'terminal' | 'batch';
+  timestamp: number;
+}
 
 export type SaveStatus = 'loading' | 'saving' | 'saved' | 'unsaved' | 'error';
 

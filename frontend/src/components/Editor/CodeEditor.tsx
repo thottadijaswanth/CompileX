@@ -153,7 +153,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
             updateFileContent(activeFile.id, value ?? '');
           }}
           options={{
-            fontSize: state.settings.fontSize,
+            fontSize: isMobile ? Math.max(13, state.settings.fontSize) : state.settings.fontSize,
             fontFamily: 'var(--font-mono)',
             tabSize: state.settings.tabSize,
             insertSpaces: true,
@@ -161,13 +161,18 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
             minimap: { enabled: !isMobile && state.settings.minimap },
             lineNumbers: 'on',
             lineNumbersMinChars: isMobile ? 3 : 4,
+            glyphMargin: !isMobile,
             folding: true,
             matchBrackets: 'always',
             autoIndent: 'full',
             automaticLayout: true,
             scrollBeyondLastLine: false,
             smoothScrolling: true,
-            padding: { top: 10, bottom: 10 },
+            contextmenu: true,
+            scrollbar: isMobile
+              ? { verticalScrollbarSize: 6, horizontalScrollbarSize: 6 }
+              : undefined,
+            padding: { top: 10, bottom: isMobile ? 18 : 10 },
             renderWhitespace: 'selection',
             bracketPairColorization: { enabled: true },
           }}

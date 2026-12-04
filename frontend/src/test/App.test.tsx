@@ -161,15 +161,44 @@ describe('CompileX App (UI & Execution Shell)', () => {
     expect(screen.getAllByText('My First Project (Copy)').length).toBeGreaterThan(0);
   });
 
-  it('switches to mobile navigation and drawer on small screens', async () => {
+  it('switches cleanly across all Android mobile toolbar, floating dock destinations, and drawer', async () => {
     setViewport(true);
     render(<App database={testDb} />);
     await screen.findByTestId('mock-monaco-editor');
 
-    expect(screen.getByRole('navigation', { name: 'Mobile workspace navigation' })).toBeInTheDocument();
+    const dock = screen.getByRole('navigation', { name: 'Mobile workspace navigation' });
+    expect(dock).toBeInTheDocument();
     expect(screen.getByLabelText('Editor quick keys')).toBeInTheDocument();
+    expect(screen.getByTestId('active-run-filename')).toHaveTextContent('main.py');
 
+    // Logo / Files drawer
     fireEvent.click(screen.getByRole('button', { name: 'Open project explorer' }));
     expect(screen.getByRole('dialog', { name: 'Mobile workspace drawer' })).toBeInTheDocument();
+    fireEvent.click(within(dock).getByRole('button', { name: 'Files' }));
+    expect(screen.queryByRole('dialog', { name: 'Mobile workspace drawer' })).not.toBeInTheDocument();
+
+    // Console, Debug, Terminal, Test Cases, History, More
+    fireEvent.click(within(dock).getByRole('button', { name: 'Console' }));
+    expect(screen.getByTestId('console-status')).toBeInTheDocument();
+
+    fireEvent.click(within(dock).getByRole('button', { name: 'Debug' }));
+    expect(screen.getByText(/Diagnostics & Debug/i)).toBeInTheDocument();
+
+    fireEvent.click(within(dock).getByRole('button', { name: 'Terminal' }));
+    expect(screen.getByTestId('terminal-cwd')).toBeInTheDocument();
+
+    fireEvent.click(within(dock).getByRole('button', { name: 'Test Cases' }));
+    expect(screen.getByRole('button', { name: 'Run All' })).toBeInTheDocument();
+
+    fireEvent.click(within(dock).getByRole('button', { name: 'History' }));
+    expect(screen.getByText('Execution History')).toBeInTheDocument();
+
+    fireEvent.click(within(dock).getByRole('button', { name: 'More' }));
+    expect(screen.getByRole('dialog', { name: 'More workspace options' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Close menu' }));
+
+    // Topbar three-dot menu
+    fireEvent.click(screen.getByRole('button', { name: 'Toolbar actions menu' }));
+    expect(screen.getByRole('menu', { name: 'Mobile toolbar menu' })).toBeInTheDocument();
   });
 });
