@@ -76,38 +76,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
         />
         <span>Show Editor Minimap (Desktop)</span>
       </label>
-
-      <div
-        style={{
-          marginTop: 4,
-          padding: '10px 12px',
-          borderRadius: 'var(--radius-sm)',
-          border: '1px solid var(--border-subtle)',
-          background: 'var(--bg-elevated)',
-          fontSize: 11.5,
-          color: 'var(--text-secondary)',
-          lineHeight: 1.5,
-        }}
-      >
-        <div>
-          <strong>Browser Execution Runtimes:</strong> Python (Pyodide WASM), C/C++ (YoWASP Clang +
-          WASI), Java (Built with{' '}
-          <a
-            href="https://cheerpj.com"
-            target="_blank"
-            rel="noreferrer"
-            style={{ color: 'var(--accent)' }}
-          >
-            CheerpJ
-          </a>
-          ).
-        </div>
-        <div style={{ marginTop: 4 }}>
-          Code runs inside dedicated Web Workers against an in-memory virtual workspace. Browser
-          WebAssembly isolation protects your OS and origin, which differs from server-side
-          Linux container cgroups.
-        </div>
-      </div>
     </Modal>
   );
 };

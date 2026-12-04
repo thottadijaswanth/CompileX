@@ -3,7 +3,7 @@ import { WorkspaceProvider, useWorkspace } from './store/workspaceStore';
 import { useMediaQuery } from './hooks/useMediaQuery';
 import { isExecutionActive, useInteractiveRun } from './hooks/useInteractiveRun';
 import { useTestCases } from './hooks/useTestCases';
-import { resolveEffectiveLanguage } from './utils/languages';
+import { detectLanguageFromFilename } from './utils/languages';
 import type {
   BottomPanelTab,
   CursorPosition,
@@ -49,8 +49,6 @@ const IdeWorkspace: React.FC<{ database?: CompileXDatabase }> = ({ database }) =
   const {
     testCases,
     results: testResults,
-    comparisonMode,
-    setComparisonMode,
     isRunningAll,
     batchError,
     addTestCase,
@@ -70,6 +68,7 @@ const IdeWorkspace: React.FC<{ database?: CompileXDatabase }> = ({ database }) =
   const [bottomTab, setBottomTab] = useState<BottomPanelTab>('console');
   const [bottomCollapsed, setBottomCollapsed] = useState(false);
   const [bottomHeight, setBottomHeight] = useState(195);
+  const [consoleFocusNonce, setConsoleFocusNonce] = useState(0);
 
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [mobileView, setMobileView] = useState<MobileViewTab>('editor');
@@ -176,20 +175,28 @@ const IdeWorkspace: React.FC<{ database?: CompileXDatabase }> = ({ database }) =
     }
   };
 
-  const canRun = Boolean(
+  const canRun = Boolean(activeProject && activeFile);
+  const canRunTestCases = Boolean(
     activeProject && activeProjectNodes.some((n) => n.type === 'file'),
   );
   const isRunning = isExecutionActive(runState.status);
 
   const getEffectiveLanguage = () => {
     if (!activeProject) return 'python' as const;
-    return activeFile
-      ? resolveEffectiveLanguage(
-          activeFile.name,
-          activeFile.languageOverride,
-          activeProject.defaultLanguage,
-        )
-      : activeProject.defaultLanguage;
+    if (!activeFile) return activeProject.defaultLanguage;
+    return (
+      detectLanguageFromFilename(activeFile.name) ??
+      activeFile.languageOverride ??
+      activeProject.defaultLanguage
+    );
+  };
+
+  const handleOpenBottomTabFromActivity = (tab: BottomPanelTab) => {
+    setBottomTab(tab);
+    setBottomCollapsed(false);
+    if (tab === 'console') {
+      setConsoleFocusNonce((n) => n + 1);
+    }
   };
 
   const handleRun = () => {
@@ -201,12 +208,13 @@ const IdeWorkspace: React.FC<{ database?: CompileXDatabase }> = ({ database }) =
       setBottomTab('console');
       setBottomCollapsed(false);
     }
+    setConsoleFocusNonce((n) => n + 1);
 
     startRun(getEffectiveLanguage(), activeProjectNodes, activeFile?.id ?? null);
   };
 
   const handleRunAll = () => {
-    if (!activeProject || !canRun) return;
+    if (!activeProject || !canRunTestCases) return;
     if (isMobile) {
       setMobileDrawerOpen(false);
       setMobileView('testcases');
@@ -224,10 +232,8 @@ const IdeWorkspace: React.FC<{ database?: CompileXDatabase }> = ({ database }) =
       <TopBar
         isMobile={isMobile}
         isRunning={isRunning}
-        isRunningAll={isRunningAll}
         canRun={canRun}
         onRun={handleRun}
-        onRunAll={handleRunAll}
         onStop={stopRun}
         onOpenMobileDrawer={() => setMobileDrawerOpen(true)}
         onOpenNewProject={() => setShowNewProjectModal(true)}
@@ -299,16 +305,16 @@ const IdeWorkspace: React.FC<{ database?: CompileXDatabase }> = ({ database }) =
                 isMobile
                 runState={runState}
                 canRun={canRun}
+                canRunTestCases={canRunTestCases}
+                consoleFocusNonce={consoleFocusNonce}
                 onRun={handleRun}
                 onStop={stopRun}
                 onClearConsole={clearConsole}
                 onSendInput={sendInput}
                 testCases={testCases}
                 testResults={testResults}
-                comparisonMode={comparisonMode}
                 isRunningAll={isRunningAll}
                 batchError={batchError}
-                onChangeComparisonMode={setComparisonMode}
                 onAddTestCase={() => void addTestCase()}
                 onUpdateTestCase={(id, partial) => void updateTestCase(id, partial)}
                 onDuplicateTestCase={(id) => void duplicateTestCase(id)}
@@ -350,7 +356,10 @@ const IdeWorkspace: React.FC<{ database?: CompileXDatabase }> = ({ database }) =
             <ActivityBar
               activeSection={sidebarSection}
               sidebarOpen={sidebarOpen}
+              activeBottomTab={bottomTab}
+              bottomCollapsed={bottomCollapsed}
               onSelectSection={handleSelectSidebarSection}
+              onOpenBottomTab={handleOpenBottomTabFromActivity}
               onOpenSettings={() => setShowSettingsModal(true)}
             />
 
@@ -406,16 +415,16 @@ const IdeWorkspace: React.FC<{ database?: CompileXDatabase }> = ({ database }) =
                 height={bottomHeight}
                 runState={runState}
                 canRun={canRun}
+                canRunTestCases={canRunTestCases}
+                consoleFocusNonce={consoleFocusNonce}
                 onRun={handleRun}
                 onStop={stopRun}
                 onClearConsole={clearConsole}
                 onSendInput={sendInput}
                 testCases={testCases}
                 testResults={testResults}
-                comparisonMode={comparisonMode}
                 isRunningAll={isRunningAll}
                 batchError={batchError}
-                onChangeComparisonMode={setComparisonMode}
                 onAddTestCase={() => void addTestCase()}
                 onUpdateTestCase={(id, partial) => void updateTestCase(id, partial)}
                 onDuplicateTestCase={(id) => void duplicateTestCase(id)}

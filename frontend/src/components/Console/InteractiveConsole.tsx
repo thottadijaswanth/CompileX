@@ -9,6 +9,7 @@ import type { BrowserExecStatus } from '../../runtime/types';
 interface InteractiveConsoleProps {
   runState: InteractiveRunState;
   canRun: boolean;
+  focusNonce?: number;
   onRun: () => void;
   onStop: () => void;
   onClear: () => void;
@@ -33,6 +34,7 @@ const STATUS_LABELS: Record<BrowserExecStatus, string> = {
 export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
   runState,
   canRun,
+  focusNonce = 0,
   onRun,
   onStop,
   onClear,
@@ -41,6 +43,7 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
   const [inputLine, setInputLine] = useState('');
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const runBtnRef = useRef<HTMLButtonElement | null>(null);
 
   const active = isExecutionActive(runState.status);
   const canType = runState.status === 'running';
@@ -56,6 +59,15 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
       inputRef.current?.focus();
     }
   }, [canType]);
+
+  useEffect(() => {
+    if (focusNonce <= 0) return;
+    if (canType) {
+      inputRef.current?.focus();
+    } else {
+      runBtnRef.current?.focus();
+    }
+  }, [focusNonce, canType]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -99,6 +111,7 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
             </button>
           ) : (
             <button
+              ref={runBtnRef}
               type="button"
               className="cx-btn cx-btn-primary"
               disabled={!canRun}

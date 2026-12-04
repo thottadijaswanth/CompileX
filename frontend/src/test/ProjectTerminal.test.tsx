@@ -1,11 +1,53 @@
 import React, { useState } from 'react';
-import { describe, expect, it } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { WorkspaceProvider, useWorkspace } from '../store/workspaceStore';
 import { CompileXDatabase } from '../database/db';
 import { ProjectTerminal } from '../components/Terminal/ProjectTerminal';
 import { BottomPanel } from '../components/Layout/BottomPanel';
 import type { BottomPanelTab } from '../types/ide';
+
+const xtermState = {
+  onDataHandler: null as ((data: string) => void) | null,
+  written: '',
+};
+
+vi.mock('@xterm/xterm', () => {
+  class MockTerminal {
+    loadAddon() {}
+    open() {}
+    write(chunk: string) {
+      xtermState.written += chunk;
+    }
+    clear() {
+      xtermState.written = '';
+    }
+    reset() {
+      xtermState.written = '';
+    }
+    focus() {}
+    dispose() {}
+    onData(cb: (data: string) => void) {
+      xtermState.onDataHandler = cb;
+      return { dispose: () => undefined };
+    }
+  }
+  return { Terminal: MockTerminal };
+});
+
+vi.mock('@xterm/addon-fit', () => {
+  class MockFitAddon {
+    fit() {}
+  }
+  return { FitAddon: MockFitAddon };
+});
+
+function typeTerminalCommand(cmd: string) {
+  act(() => {
+    xtermState.onDataHandler?.(cmd);
+    xtermState.onDataHandler?.('\r');
+  });
+}
 
 const TerminalHarness: React.FC<{ database: CompileXDatabase }> = ({ database }) => {
   const { state } = useWorkspace();
@@ -44,10 +86,8 @@ const PanelPersistenceHarness: React.FC<{ database: CompileXDatabase }> = ({ dat
         onSendInput={() => undefined}
         testCases={[]}
         testResults={{}}
-        comparisonMode="normalized"
         isRunningAll={false}
         batchError={null}
-        onChangeComparisonMode={() => undefined}
         onAddTestCase={() => undefined}
         onUpdateTestCase={() => undefined}
         onDuplicateTestCase={() => undefined}
@@ -64,8 +104,13 @@ const PanelPersistenceHarness: React.FC<{ database: CompileXDatabase }> = ({ dat
   );
 };
 
-describe('ProjectTerminal (virtual workspace)', () => {
-  it('executes virtual mkdir, cd, ls, and rejects shell escapes', async () => {
+describe('ProjectTerminal (integrated xterm workspace)', () => {
+  beforeEach(() => {
+    xtermState.onDataHandler = null;
+    xtermState.written = '';
+  });
+
+  it('executes commands directly in xterm without a duplicate bottom input bar', async () => {
     const testDb = new CompileXDatabase(`vterm-test-${Date.now()}-${Math.random()}`);
 
     render(
@@ -78,28 +123,24 @@ describe('ProjectTerminal (virtual workspace)', () => {
       expect(screen.getByTestId('hydrated-flag')).toHaveTextContent('yes');
     });
 
-    const input = screen.getByLabelText('Restricted terminal command input');
+    expect(screen.queryByLabelText('Restricted terminal command input')).not.toBeInTheDocument();
 
-    fireEvent.change(input, { target: { value: 'mkdir practice' } });
-    fireEvent.submit(input.closest('form')!);
+    typeTerminalCommand('mkdir practice');
     await waitFor(() => {
       expect(screen.getByText('$ mkdir practice')).toBeInTheDocument();
     });
 
-    fireEvent.change(input, { target: { value: 'cd practice' } });
-    fireEvent.submit(input.closest('form')!);
+    typeTerminalCommand('cd practice');
     await waitFor(() => {
       expect(screen.getByTestId('terminal-cwd')).toHaveTextContent('cwd: /practice');
     });
 
-    fireEvent.change(input, { target: { value: 'cd ../..' } });
-    fireEvent.submit(input.closest('form')!);
+    typeTerminalCommand('cd ../..');
     await waitFor(() => {
       expect(screen.getByText(/Cannot navigate above project root/i)).toBeInTheDocument();
     });
 
-    fireEvent.change(input, { target: { value: 'ls; rm -rf /' } });
-    fireEvent.submit(input.closest('form')!);
+    typeTerminalCommand('ls; rm -rf /');
     await waitFor(() => {
       expect(screen.getByText(/Shell operators/i)).toBeInTheDocument();
     });
@@ -120,20 +161,16 @@ describe('ProjectTerminal (virtual workspace)', () => {
       expect(screen.getByTestId('hydrated-flag')).toHaveTextContent('yes');
     });
 
-    const input = screen.getByLabelText('Restricted terminal command input');
-    fireEvent.change(input, { target: { value: 'mkdir java' } });
-    fireEvent.submit(input.closest('form')!);
+    typeTerminalCommand('mkdir java');
     await waitFor(() => {
       expect(screen.getByText('$ mkdir java')).toBeInTheDocument();
     });
 
-    fireEvent.change(input, { target: { value: 'cd java' } });
-    fireEvent.submit(input.closest('form')!);
+    typeTerminalCommand('cd java');
     await waitFor(() => {
       expect(screen.getByTestId('terminal-cwd')).toHaveTextContent('cwd: /java');
     });
 
-    // Switch to Console, collapse, switch to Test Cases, then back to Terminal
     fireEvent.click(screen.getByRole('tab', { name: 'Console' }));
     fireEvent.click(screen.getByLabelText('Collapse panel'));
     fireEvent.click(screen.getByRole('tab', { name: 'Test Cases' }));

@@ -2,7 +2,7 @@ import React from 'react';
 import { ChevronDown, ChevronUp, ListChecks, TerminalSquare, Terminal } from 'lucide-react';
 import type { BottomPanelTab, TestCase } from '../../types/ide';
 import type { InteractiveRunState } from '../../hooks/useInteractiveRun';
-import type { ComparisonMode, TestCaseExecutionResult } from '../../utils/testCases';
+import type { TestCaseExecutionResult } from '../../utils/testCases';
 import type { CompileXDatabase } from '../../database/db';
 import { InteractiveConsole } from '../Console/InteractiveConsole';
 import { TestCasesPanel } from '../TestCases/TestCasesPanel';
@@ -16,16 +16,16 @@ interface BottomPanelProps {
   isMobile?: boolean;
   runState: InteractiveRunState;
   canRun: boolean;
+  canRunTestCases?: boolean;
+  consoleFocusNonce?: number;
   onRun: () => void;
   onStop: () => void;
   onClearConsole: () => void;
   onSendInput: (line: string) => void;
   testCases: TestCase[];
   testResults: Record<string, TestCaseExecutionResult>;
-  comparisonMode: ComparisonMode;
   isRunningAll: boolean;
   batchError: string | null;
-  onChangeComparisonMode: (mode: ComparisonMode) => void;
   onAddTestCase: () => void;
   onUpdateTestCase: (
     id: string,
@@ -47,16 +47,16 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
   isMobile = false,
   runState,
   canRun,
+  canRunTestCases,
+  consoleFocusNonce = 0,
   onRun,
   onStop,
   onClearConsole,
   onSendInput,
   testCases,
   testResults,
-  comparisonMode,
   isRunningAll,
   batchError,
-  onChangeComparisonMode,
   onAddTestCase,
   onUpdateTestCase,
   onDuplicateTestCase,
@@ -143,6 +143,7 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
           <InteractiveConsole
             runState={runState}
             canRun={canRun}
+            focusNonce={consoleFocusNonce}
             onRun={onRun}
             onStop={onStop}
             onClear={onClearConsole}
@@ -161,11 +162,9 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
           <TestCasesPanel
             testCases={testCases}
             results={testResults}
-            comparisonMode={comparisonMode}
             isRunningAll={isRunningAll}
-            canRun={canRun}
+            canRun={canRunTestCases ?? canRun}
             batchError={batchError}
-            onChangeComparisonMode={onChangeComparisonMode}
             onAdd={onAddTestCase}
             onUpdate={onUpdateTestCase}
             onDuplicate={onDuplicateTestCase}

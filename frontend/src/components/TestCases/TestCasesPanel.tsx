@@ -3,7 +3,6 @@ import { Copy, ListChecks, Play, Plus, Trash2 } from 'lucide-react';
 import type { TestCase } from '../../types/ide';
 import {
   hasExpectedOutput,
-  type ComparisonMode,
   type TestCaseExecutionResult,
   type TestCaseResultStatus,
 } from '../../utils/testCases';
@@ -11,11 +10,9 @@ import {
 interface TestCasesPanelProps {
   testCases: TestCase[];
   results: Record<string, TestCaseExecutionResult>;
-  comparisonMode: ComparisonMode;
   isRunningAll: boolean;
   canRun: boolean;
   batchError: string | null;
-  onChangeComparisonMode: (mode: ComparisonMode) => void;
   onAdd: () => void;
   onUpdate: (id: string, partial: Partial<Pick<TestCase, 'name' | 'input' | 'expectedOutput'>>) => void;
   onDuplicate: (id: string) => void;
@@ -40,11 +37,9 @@ const STATUS_BADGE: Record<TestCaseResultStatus, { label: string; color: string 
 export const TestCasesPanel: React.FC<TestCasesPanelProps> = ({
   testCases,
   results,
-  comparisonMode,
   isRunningAll,
   canRun,
   batchError,
-  onChangeComparisonMode,
   onAdd,
   onUpdate,
   onDuplicate,
@@ -81,16 +76,6 @@ export const TestCasesPanel: React.FC<TestCasesPanelProps> = ({
           >
             <ListChecks size={13} /> {isRunningAll ? 'Running All...' : 'Run All'}
           </button>
-
-          <select
-            aria-label="Output comparison mode"
-            className="cx-select"
-            value={comparisonMode}
-            onChange={(e) => onChangeComparisonMode(e.target.value as ComparisonMode)}
-          >
-            <option value="normalized">Compare: Normalized (ignore trailing whitespace)</option>
-            <option value="strict">Compare: Strict (exact)</option>
-          </select>
         </div>
 
         <div className="cx-tc-summary">

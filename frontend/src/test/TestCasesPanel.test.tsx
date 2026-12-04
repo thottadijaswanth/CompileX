@@ -10,7 +10,7 @@ const sampleCases: TestCase[] = [
     name: 'TC1',
     input: '5 10',
     expectedOutput: '15',
-    comparisonMode: 'normalized',
+    comparisonMode: 'strict',
     createdAt: 1,
     updatedAt: 1,
   },
@@ -20,14 +20,14 @@ const sampleCases: TestCase[] = [
     name: 'TC2',
     input: '2 3',
     expectedOutput: '',
-    comparisonMode: 'normalized',
+    comparisonMode: 'strict',
     createdAt: 2,
     updatedAt: 2,
   },
 ];
 
 describe('TestCasesPanel', () => {
-  it('renders separate Input and Output sections with aggregate counts', () => {
+  it('renders separate Input and Output sections with aggregate counts and no whitespace toggle', () => {
     const onRunOne = vi.fn();
     const onRunAll = vi.fn();
 
@@ -50,11 +50,9 @@ describe('TestCasesPanel', () => {
             durationMs: 11,
           },
         }}
-        comparisonMode="normalized"
         isRunningAll={false}
         canRun
         batchError={null}
-        onChangeComparisonMode={vi.fn()}
         onAdd={vi.fn()}
         onUpdate={vi.fn()}
         onDuplicate={vi.fn()}
@@ -64,6 +62,8 @@ describe('TestCasesPanel', () => {
       />,
     );
 
+    expect(screen.queryByLabelText('Output comparison mode')).not.toBeInTheDocument();
+    expect(screen.queryByText(/ignore trailing whitespace/i)).not.toBeInTheDocument();
     expect(screen.getByText('Input Section')).toBeInTheDocument();
     expect(screen.getByText('Output Section')).toBeInTheDocument();
     expect(screen.getByText('Total: 2')).toBeInTheDocument();

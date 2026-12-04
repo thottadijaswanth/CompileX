@@ -39,34 +39,25 @@ export interface TestCaseExecutionResult {
   errorMessage?: string;
 }
 
-export function normalizeOutput(text: string): string {
-  const unix = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-  const lines = unix.split('\n').map((line) => line.replace(/[ \t]+$/g, ''));
-  while (lines.length > 0 && lines[lines.length - 1] === '') {
-    lines.pop();
-  }
-  return lines.join('\n');
+/**
+ * Canonicalizes line endings (CRLF/CR -> LF) and strips trailing newlines added by
+ * standard output writers while preserving all horizontal spaces and tabs strictly.
+ */
+export function normalizeLineEndings(text: string): string {
+  return text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/\n+$/, '');
 }
 
 export function hasExpectedOutput(testCase: Pick<TestCase, 'expectedOutput'>): boolean {
   return typeof testCase.expectedOutput === 'string' && testCase.expectedOutput.trim().length > 0;
 }
 
-export function compareOutputs(
-  actual: string,
-  expected: string,
-  mode: ComparisonMode,
-): boolean {
-  if (mode === 'strict') {
-    return actual === expected;
-  }
-  return normalizeOutput(actual) === normalizeOutput(expected);
+export function compareOutputs(actual: string, expected: string): boolean {
+  return normalizeLineEndings(actual) === normalizeLineEndings(expected);
 }
 
 export function evaluateTestCaseResponse(
   testCase: TestCase,
   response: BatchExecuteResponse,
-  mode: ComparisonMode,
 ): TestCaseExecutionResult {
   if (response.status === 'compilation_error') {
     return {
@@ -129,7 +120,7 @@ export function evaluateTestCaseResponse(
     };
   }
 
-  const matched = compareOutputs(response.stdout, testCase.expectedOutput ?? '', mode);
+  const matched = compareOutputs(response.stdout, testCase.expectedOutput ?? '');
   return {
     testCaseId: testCase.id,
     status: matched ? 'passed' : 'failed',

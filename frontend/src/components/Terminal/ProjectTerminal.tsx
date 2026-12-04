@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
-import { RotateCcw, Square } from 'lucide-react';
+import { Folder, RotateCcw, Square, Trash2 } from 'lucide-react';
 import { useWorkspace } from '../../store/workspaceStore';
 import { CompileXDatabase, db } from '../../database/db';
 import { executeVirtualTerminalCommand } from '../../runtime/virtualTerminal';
@@ -41,7 +41,6 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
   } = useWorkspace();
 
   const [cwd, setCwd] = useState('');
-  const [fallbackCommand, setFallbackCommand] = useState('');
   const [fallbackLines, setFallbackLines] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [runningStatus, setRunningStatus] = useState<BrowserExecStatus>('idle');
@@ -52,9 +51,10 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
   const fitAddonRef = useRef<FitAddon | null>(null);
 
   const inputBufferRef = useRef('');
+  const draftLineRef = useRef('');
   const stdinBufferRef = useRef('');
   const historyRef = useRef<string[]>([]);
-  const historyIdxRef = useRef(-1);
+  const historyIdxRef = useRef(0);
 
   const cwdRef = useRef('');
   cwdRef.current = cwd;
@@ -142,10 +142,18 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
     [],
   );
 
+  const formatPromptString = (targetCwd: string): string => {
+    const displayPath = targetCwd ? `/${targetCwd}` : '/';
+    return `\x1b[36mcompilex\x1b[0m:\x1b[33m${displayPath}\x1b[0m$ `;
+  };
+
   const writePrompt = useCallback(
-    (targetCwd: string, targetProjectId: string | null = activeProjectIdRef.current) => {
-      const displayPath = targetCwd ? `/${targetCwd}` : '/';
-      const promptText = `\r\n\x1b[36mcompilex\x1b[0m:\x1b[33m${displayPath}\x1b[0m$ `;
+    (
+      targetCwd: string,
+      targetProjectId: string | null = activeProjectIdRef.current,
+      leadingNewline = true,
+    ) => {
+      const promptText = `${leadingNewline ? '\r\n' : ''}${formatPromptString(targetCwd)}`;
       appendTranscript(targetProjectId, promptText);
       if (targetProjectId === activeProjectIdRef.current) {
         termRef.current?.write(promptText);
@@ -199,6 +207,7 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
     activeProjectIdRef.current = activeProjectId;
     activeExecIdRef.current = null;
     inputBufferRef.current = '';
+    draftLineRef.current = '';
     stdinBufferRef.current = '';
     setBusy(false);
     setRunningStatus('idle');
@@ -208,13 +217,12 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
       setCwd('');
       cwdRef.current = '';
       historyRef.current = [];
-      historyIdxRef.current = -1;
+      historyIdxRef.current = 0;
       setFallbackLines([]);
       termRef.current?.reset();
       return;
     }
 
-    const sessionLoadToken = `${activeProjectId}:${Date.now()}:${Math.random()}`;
     let cancelled = false;
 
     const existingBuffer = projectBuffersRef.current.get(activeProjectId);
@@ -243,7 +251,6 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
         ) {
           return;
         }
-        void sessionLoadToken;
         const restoredCwd = saved?.cwd ?? '';
         const restoredHistory = Array.isArray(saved?.history) ? saved.history : [];
         setCwd(restoredCwd);
@@ -253,11 +260,9 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
         setFallbackLines([]);
 
         const banner =
-          `CompileX Restricted Workspace Terminal — Project: ${activeProjectNameRef.current}\n` +
-          `Type "help" for supported commands (no arbitrary host shell access).\n`;
-        const displayPath = restoredCwd ? `/${restoredCwd}` : '/';
-        const initialPrompt = `\r\n\x1b[36mcompilex\x1b[0m:\x1b[33m${displayPath}\x1b[0m$ `;
-        const fullBanner = banner.replace(/\n/g, '\r\n') + initialPrompt;
+          `\x1b[90mCompileX Workspace Terminal — ${activeProjectNameRef.current}\x1b[0m\r\n` +
+          `\x1b[90mType "help" for available commands.\x1b[0m\r\n`;
+        const fullBanner = `${banner}${formatPromptString(restoredCwd)}`;
 
         projectBuffersRef.current.set(activeProjectId, {
           transcript: fullBanner,
@@ -298,6 +303,9 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
       const currentCwd = cwdRef.current;
 
       pushFallbackLine(`$ ${raw}`, targetProjectId);
+      if (trimmed) {
+        appendTranscript(targetProjectId, `${raw}\r\n`);
+      }
 
       if (!trimmed) {
         writePrompt(currentCwd, targetProjectId);
@@ -307,6 +315,7 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
       const nextHistory = [...historyRef.current, raw].slice(-MAX_HISTORY_ITEMS);
       historyRef.current = nextHistory;
       historyIdxRef.current = nextHistory.length;
+      draftLineRef.current = '';
 
       setBusy(true);
       try {
@@ -330,6 +339,12 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
             cwd: res.cwd,
             history: nextHistory,
           });
+          setCwd(res.cwd);
+          cwdRef.current = res.cwd;
+          persistSessionMeta(targetProjectId, res.cwd, nextHistory);
+          setBusy(false);
+          writePrompt(res.cwd, targetProjectId, false);
+          return;
         }
 
         setCwd(res.cwd);
@@ -350,7 +365,7 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
           pushFallbackLine(res.stdout.trimEnd(), targetProjectId);
         }
         if (res.stderr) {
-          writeRaw(`\x1b[31m${res.stderr}\x1b[0m`, targetProjectId);
+          writeRaw(`\x1b[91m${res.stderr}\x1b[0m`, targetProjectId);
           pushFallbackLine(res.stderr.trimEnd(), targetProjectId);
         }
 
@@ -404,7 +419,7 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
                 ) {
                   return;
                 }
-                writeRaw(`\x1b[31m${chunk}\x1b[0m`, targetProjectId);
+                writeRaw(`\x1b[91m${chunk}\x1b[0m`, targetProjectId);
                 pushFallbackLine(chunk.trimEnd(), targetProjectId);
               },
               onWaitingForInput: (cbExecId) => {
@@ -418,7 +433,7 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
                   activeSessionRef.current = null;
                 }
                 if (exitRes.truncated) {
-                  writeRaw('\n[Output truncated: size limit exceeded]\n', targetProjectId);
+                  writeRaw('\x1b[33m\n[Output truncated: size limit exceeded]\n\x1b[0m', targetProjectId);
                 }
                 setBusy(false);
                 setRunningStatus(exitRes.status);
@@ -441,7 +456,7 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         if (activeProjectIdRef.current === targetProjectId) {
-          writeRaw(`\x1b[31m${msg}\n\x1b[0m`, targetProjectId);
+          writeRaw(`\x1b[91m${msg}\n\x1b[0m`, targetProjectId);
           pushFallbackLine(msg, targetProjectId);
           setBusy(false);
           writePrompt(cwdRef.current, targetProjectId);
@@ -450,6 +465,7 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
     },
     [
       activeProject,
+      appendTranscript,
       createNode,
       deleteNode,
       persistSessionMeta,
@@ -466,6 +482,17 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
   const sendLiveStdinRef = useRef(sendLiveStdinLine);
   sendLiveStdinRef.current = sendLiveStdinLine;
 
+  const replaceIdleInputBuffer = (term: Terminal | null, nextText: string) => {
+    while (inputBufferRef.current.length > 0) {
+      term?.write('\b \b');
+      inputBufferRef.current = inputBufferRef.current.slice(0, -1);
+    }
+    inputBufferRef.current = nextText;
+    if (nextText) {
+      term?.write(nextText);
+    }
+  };
+
   // Initialize xterm.js once for the lifetime of ProjectTerminal
   useEffect(() => {
     const host = containerRef.current;
@@ -478,14 +505,35 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
     try {
       term = new Terminal({
         cursorBlink: true,
+        cursorStyle: 'bar',
         fontSize: 13,
+        lineHeight: 1.45,
+        scrollback: 2000,
+        convertEol: false,
         fontFamily: 'var(--font-mono)',
         theme: {
           background: '#0d1117',
           foreground: '#e2e8f0',
-          cursor: '#22d3ee',
+          cursor: '#38bdf8',
+          selectionBackground: 'rgba(56, 189, 248, 0.25)',
+          black: '#1e293b',
+          red: '#f87171',
+          green: '#4ade80',
+          yellow: '#fbbf24',
+          blue: '#60a5fa',
+          magenta: '#c084fc',
+          cyan: '#38bdf8',
+          white: '#f1f5f9',
+          brightBlack: '#64748b',
+          brightRed: '#fca5a5',
+          brightGreen: '#86efac',
+          brightYellow: '#fde047',
+          brightBlue: '#93c5fd',
+          brightMagenta: '#d8b4fe',
+          brightCyan: '#67e8f9',
+          brightWhite: '#ffffff',
         },
-        rows: 10,
+        rows: 11,
       });
 
       fitAddon = new FitAddon();
@@ -508,88 +556,107 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
       }
 
       term.onData((data) => {
-        // Interactive stdin handling while a user program is executing
-        if (activeSessionRef.current && activeExecIdRef.current) {
-          if (data === '\x03') {
-            stopActiveRef.current(true);
-            return;
-          }
-          if (data === '\r') {
-            term?.write('\r\n');
-            const line = stdinBufferRef.current;
-            stdinBufferRef.current = '';
-            sendLiveStdinRef.current(line);
-            return;
-          }
-          if (data === '\x7f') {
-            if (stdinBufferRef.current.length > 0) {
-              stdinBufferRef.current = stdinBufferRef.current.slice(0, -1);
-              term?.write('\b \b');
-            }
-            return;
-          }
-          if (data >= ' ' || data === '\t') {
-            stdinBufferRef.current += data;
-            term?.write(data);
-          }
-          return;
-        }
-
-        if (busyRef.current) return;
-
-        if (data === '\r') {
-          const line = inputBufferRef.current;
-          inputBufferRef.current = '';
-          term?.write('\r\n');
-          void runCommandRef.current(line);
-          return;
-        }
-
-        if (data === '\x7f') {
-          if (inputBufferRef.current.length > 0) {
-            inputBufferRef.current = inputBufferRef.current.slice(0, -1);
-            term?.write('\b \b');
-          }
-          return;
-        }
-
+        // Handle escape sequences cleanly first
         if (data === '\x1b[A') {
+          if (activeSessionRef.current || busyRef.current) return;
           if (historyRef.current.length > 0 && historyIdxRef.current > 0) {
+            if (historyIdxRef.current === historyRef.current.length) {
+              draftLineRef.current = inputBufferRef.current;
+            }
             historyIdxRef.current -= 1;
             const prev = historyRef.current[historyIdxRef.current] ?? '';
-            while (inputBufferRef.current.length > 0) {
-              term?.write('\b \b');
-              inputBufferRef.current = inputBufferRef.current.slice(0, -1);
-            }
-            inputBufferRef.current = prev;
-            term?.write(prev);
+            replaceIdleInputBuffer(term, prev);
           }
           return;
         }
 
         if (data === '\x1b[B') {
+          if (activeSessionRef.current || busyRef.current) return;
           if (historyIdxRef.current < historyRef.current.length - 1) {
             historyIdxRef.current += 1;
             const next = historyRef.current[historyIdxRef.current] ?? '';
-            while (inputBufferRef.current.length > 0) {
-              term?.write('\b \b');
-              inputBufferRef.current = inputBufferRef.current.slice(0, -1);
-            }
-            inputBufferRef.current = next;
-            term?.write(next);
-          } else {
+            replaceIdleInputBuffer(term, next);
+          } else if (historyIdxRef.current === historyRef.current.length - 1) {
             historyIdxRef.current = historyRef.current.length;
-            while (inputBufferRef.current.length > 0) {
-              term?.write('\b \b');
-              inputBufferRef.current = inputBufferRef.current.slice(0, -1);
-            }
+            replaceIdleInputBuffer(term, draftLineRef.current);
           }
           return;
         }
 
-        if (data >= ' ') {
-          inputBufferRef.current += data;
-          term?.write(data);
+        // Ignore unhandled ANSI control sequences (Left/Right/Home/etc.)
+        if (data.startsWith('\x1b')) {
+          return;
+        }
+
+        // Character/paste stream processing (supports pasted text and multi-char chunks)
+        for (let i = 0; i < data.length; i += 1) {
+          const ch = data[i]!;
+
+          if (activeSessionRef.current && activeExecIdRef.current) {
+            if (ch === '\x03') {
+              stopActiveRef.current(true);
+              return;
+            }
+            if (ch === '\r' || ch === '\n') {
+              if (ch === '\n' && data[i - 1] === '\r') continue;
+              term?.write('\r\n');
+              const line = stdinBufferRef.current;
+              stdinBufferRef.current = '';
+              sendLiveStdinRef.current(line);
+              continue;
+            }
+            if (ch === '\x7f') {
+              if (stdinBufferRef.current.length > 0) {
+                stdinBufferRef.current = stdinBufferRef.current.slice(0, -1);
+                term?.write('\b \b');
+              }
+              continue;
+            }
+            if (ch >= ' ' || ch === '\t') {
+              stdinBufferRef.current += ch;
+              term?.write(ch);
+            }
+            continue;
+          }
+
+          if (busyRef.current) continue;
+
+          if (ch === '\x03') {
+            inputBufferRef.current = '';
+            term?.write('^C');
+            writePrompt(cwdRef.current, activeProjectIdRef.current);
+            return;
+          }
+
+          if (ch === '\x0c') {
+            const currentInput = inputBufferRef.current;
+            term?.clear();
+            writePrompt(cwdRef.current, activeProjectIdRef.current, false);
+            if (currentInput) term?.write(currentInput);
+            continue;
+          }
+
+          if (ch === '\r' || ch === '\n') {
+            if (ch === '\n' && data[i - 1] === '\r') continue;
+            const line = inputBufferRef.current;
+            inputBufferRef.current = '';
+            term?.write('\r\n');
+            void runCommandRef.current(line);
+            continue;
+          }
+
+          if (ch === '\x7f') {
+            if (inputBufferRef.current.length > 0) {
+              inputBufferRef.current = inputBufferRef.current.slice(0, -1);
+              term?.write('\b \b');
+            }
+            continue;
+          }
+
+          if (ch >= ' ' || ch === '\t') {
+            inputBufferRef.current += ch;
+            term?.write(ch);
+          }
         }
       });
 
@@ -613,14 +680,15 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
       termRef.current = null;
       fitAddonRef.current = null;
     };
-  }, []);
+  }, [writePrompt]);
 
-  // Re-fit xterm whenever Terminal tab becomes visible again
+  // Re-fit and focus xterm whenever Terminal tab becomes visible again
   useEffect(() => {
     if (!isVisible) return;
     const raf = window.requestAnimationFrame(() => {
       try {
         fitAddonRef.current?.fit();
+        termRef.current?.focus();
       } catch {
         // Ignore fit error when container has zero size
       }
@@ -637,52 +705,65 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
     };
   }, []);
 
+  const handleClear = () => {
+    setFallbackLines([]);
+    if (activeProjectId) {
+      const prev = projectBuffersRef.current.get(activeProjectId);
+      projectBuffersRef.current.set(activeProjectId, {
+        transcript: '',
+        fallbackLines: [],
+        cwd: cwdRef.current,
+        history: prev?.history ?? historyRef.current,
+      });
+    }
+    termRef.current?.clear();
+    if (!activeSessionRef.current) {
+      inputBufferRef.current = '';
+      writePrompt(cwdRef.current, activeProjectId, false);
+    }
+    termRef.current?.focus();
+  };
+
   const handleReset = () => {
     stopActiveExecution(false);
     setCwd('');
     cwdRef.current = '';
+    inputBufferRef.current = '';
     setFallbackLines([]);
     if (activeProjectId) {
       persistSessionMeta(activeProjectId, '', historyRef.current);
     }
     termRef.current?.reset();
     if (activeProject) {
-      const text = `Reset virtual terminal (${activeProject.name})\n`;
+      const text = `\x1b[90mReset workspace terminal (${activeProject.name})\x1b[0m\n`;
       if (activeProjectId) {
         projectBuffersRef.current.set(activeProjectId, {
-          transcript: text.replace(/\n/g, '\r\n'),
+          transcript: '',
           fallbackLines: [],
           cwd: '',
           history: historyRef.current,
         });
       }
       writeRaw(text);
-      writePrompt('');
+      writePrompt('', activeProjectId, false);
     }
+    termRef.current?.focus();
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          padding: '4px 10px',
-          borderBottom: '1px solid var(--border-subtle)',
-          background: 'var(--bg-surface)',
-          fontSize: 12,
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <span data-testid="terminal-cwd" style={{ color: 'var(--text-secondary)' }}>
-            cwd: {cwd ? `/${cwd}` : '/'}
+    <div className="cx-term-root">
+      <div className="cx-term-header">
+        <div className="cx-term-header-left">
+          <span className="cx-term-cwd" data-testid="terminal-cwd" title={cwd ? `/${cwd}` : '/'}>
+            <Folder size={12} />
+            <span>cwd: {cwd ? `/${cwd}` : '/'}</span>
           </span>
           {runningLabel && (
             <span
+              className="cx-term-status"
               data-testid="terminal-running-indicator"
-              style={{ color: 'var(--accent)', fontWeight: 500 }}
             >
+              <span className="cx-term-status-dot" />
               {runningStatus === 'compiling'
                 ? `compiling ${runningLabel}`
                 : runningStatus === 'loading_runtime'
@@ -691,32 +772,47 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
             </span>
           )}
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+
+        <div className="cx-term-actions">
           {activeSessionRef.current && (
             <button
               type="button"
-              className="cx-btn"
+              className="cx-btn cx-btn-danger"
+              style={{ height: 24, padding: '0 8px', fontSize: 11.5 }}
               onClick={() => stopActiveExecution(true)}
               aria-label="Stop terminal process"
             >
-              <Square size={11} /> Stop
+              <Square size={10} /> Stop
             </button>
           )}
-          <button type="button" className="cx-btn" onClick={handleReset}>
-            <RotateCcw size={12} /> Reset
+          <button
+            type="button"
+            className="cx-icon-btn"
+            style={{ width: 26, height: 24 }}
+            onClick={handleClear}
+            title="Clear terminal (Ctrl+L)"
+            aria-label="Clear terminal"
+          >
+            <Trash2 size={13} />
+          </button>
+          <button
+            type="button"
+            className="cx-btn"
+            style={{ height: 24, padding: '0 8px', fontSize: 11.5 }}
+            onClick={handleReset}
+            title="Reset terminal session to project root"
+          >
+            <RotateCcw size={11} /> Reset
           </button>
         </div>
       </div>
 
       <div
         ref={containerRef}
-        style={{
-          flex: 1,
-          minHeight: 0,
-          background: '#0d1117',
-          padding: '4px 6px',
-          overflow: 'hidden',
-        }}
+        className="cx-term-viewport"
+        data-testid="terminal-viewport"
+        aria-label="Integrated workspace terminal"
+        onClick={() => termRef.current?.focus()}
       />
 
       <div className="sr-only" aria-live="polite" data-testid="terminal-accessible-log">
@@ -724,49 +820,6 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
           <div key={`${i}-${line}`}>{line}</div>
         ))}
       </div>
-
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          const line = fallbackCommand;
-          setFallbackCommand('');
-          if (activeSessionRef.current && activeExecIdRef.current) {
-            writeRaw(`${line}\n`);
-            sendLiveStdinLine(line);
-            return;
-          }
-          if (!line.trim()) return;
-          void runCommand(line);
-        }}
-        style={{
-          display: 'flex',
-          gap: 6,
-          padding: '5px 8px',
-          borderTop: '1px solid var(--border-subtle)',
-          background: 'var(--bg-surface)',
-        }}
-      >
-        <input
-          type="text"
-          className="cx-input"
-          value={fallbackCommand}
-          onChange={(e) => setFallbackCommand(e.target.value)}
-          placeholder={
-            activeSessionRef.current
-              ? 'Program is running — type stdin line and press Enter...'
-              : 'Command input (e.g. ls, cd folder, javac file.java, java Main, python main.py)'
-          }
-          aria-label="Restricted terminal command input"
-          style={{ fontFamily: 'var(--font-mono)', fontSize: 12 }}
-        />
-        <button
-          type="submit"
-          className="cx-btn"
-          disabled={(!activeSessionRef.current && busy) || !activeProject}
-        >
-          {activeSessionRef.current ? 'Send' : 'Exec'}
-        </button>
-      </form>
     </div>
   );
 };

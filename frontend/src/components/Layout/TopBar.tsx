@@ -1,8 +1,7 @@
 import React from 'react';
 import {
-  Code2,
   Download,
-  ListChecks,
+  FileCode2,
   Menu,
   Moon,
   Play,
@@ -12,17 +11,15 @@ import {
   Sun,
 } from 'lucide-react';
 import { useWorkspace } from '../../store/workspaceStore';
-import { LANGUAGE_LIST, resolveEffectiveLanguage } from '../../utils/languages';
-import type { LanguageId, SaveStatus } from '../../types/ide';
+import type { SaveStatus } from '../../types/ide';
+import { getNodePath } from '../../utils/fileTree';
 import { downloadTextFile } from '../../utils/projectArchive';
 
 interface TopBarProps {
   isMobile: boolean;
   isRunning: boolean;
-  isRunningAll: boolean;
   canRun: boolean;
   onRun: () => void;
-  onRunAll: () => void;
   onStop: () => void;
   onOpenMobileDrawer: () => void;
   onOpenNewProject: () => void;
@@ -40,10 +37,8 @@ const SAVE_STATUS_LABELS: Record<SaveStatus, string> = {
 export const TopBar: React.FC<TopBarProps> = ({
   isMobile,
   isRunning,
-  isRunningAll,
   canRun,
   onRun,
-  onRunAll,
   onStop,
   onOpenMobileDrawer,
   onOpenNewProject,
@@ -52,30 +47,16 @@ export const TopBar: React.FC<TopBarProps> = ({
   const {
     state,
     activeProject,
+    activeProjectNodes,
     activeFile,
     selectProject,
-    setProjectLanguage,
-    setFileLanguageOverride,
     updateSettings,
     retrySave,
   } = useWorkspace();
 
-  const effectiveLanguage: LanguageId = activeFile
-    ? resolveEffectiveLanguage(
-        activeFile.name,
-        activeFile.languageOverride,
-        activeProject?.defaultLanguage ?? 'python',
-      )
-    : (activeProject?.defaultLanguage ?? 'python');
-
-  const handleLanguageChange = (lang: LanguageId) => {
-    if (activeProject) {
-      setProjectLanguage(activeProject.id, lang);
-    }
-    if (activeFile) {
-      setFileLanguageOverride(activeFile.id, lang);
-    }
-  };
+  const activeFilePath = activeFile
+    ? getNodePath(activeProjectNodes, activeFile.id) || activeFile.name
+    : '';
 
   const toggleTheme = () => {
     updateSettings({ theme: state.settings.theme === 'dark' ? 'light' : 'dark' });
@@ -103,8 +84,39 @@ export const TopBar: React.FC<TopBarProps> = ({
         )}
 
         <div className="cx-brand">
-          <span className="cx-brand-mark">
-            <Code2 size={15} />
+          <span className="cx-brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 32 32" width="22" height="22" fill="none">
+              <rect width="32" height="32" rx="6" fill="#18181b" />
+              <rect
+                x="1"
+                y="1"
+                width="30"
+                height="30"
+                rx="5"
+                stroke="#3b82f6"
+                strokeOpacity="0.45"
+              />
+              <path
+                d="M10.5 11L6.5 16L10.5 21"
+                stroke="#38bdf8"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+              <path
+                d="M21.5 11L25.5 16L21.5 21"
+                stroke="#38bdf8"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+              <path
+                d="M18 9.5L14 22.5"
+                stroke="#e4e4e7"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+              />
+            </svg>
           </span>
           <span>CompileX</span>
         </div>
@@ -145,19 +157,16 @@ export const TopBar: React.FC<TopBarProps> = ({
       </div>
 
       <div className="cx-topbar-center">
-        <select
-          aria-label="Programming language"
-          className="cx-select"
-          value={effectiveLanguage}
-          onChange={(e) => handleLanguageChange(e.target.value as LanguageId)}
-          disabled={!activeProject}
+        <div
+          className={`cx-active-file-pill ${activeFile ? '' : 'empty'}`}
+          data-testid="active-run-filename"
+          title={activeFile ? activeFilePath : 'No file selected'}
         >
-          {LANGUAGE_LIST.map((lang) => (
-            <option key={lang.id} value={lang.id}>
-              {lang.label}
-            </option>
-          ))}
-        </select>
+          <FileCode2 size={13} style={{ flexShrink: 0, color: 'var(--accent)' }} />
+          <span className="cx-active-file-name">
+            {activeFile ? activeFile.name : 'No file selected'}
+          </span>
+        </div>
 
         {isRunning ? (
           <button
@@ -175,23 +184,14 @@ export const TopBar: React.FC<TopBarProps> = ({
             className="cx-btn cx-btn-primary"
             disabled={!canRun}
             onClick={onRun}
-            title="Run program in interactive console"
+            title={
+              activeFile
+                ? `Run ${activeFilePath}`
+                : 'Select or open a file before running'
+            }
           >
             <Play size={13} />
             <span>Run</span>
-          </button>
-        )}
-
-        {!isMobile && (
-          <button
-            type="button"
-            className="cx-btn"
-            disabled={!canRun || isRunningAll}
-            onClick={onRunAll}
-            title="Run all custom test cases"
-          >
-            <ListChecks size={14} />
-            <span>{isRunningAll ? 'Running...' : 'Run All'}</span>
           </button>
         )}
       </div>

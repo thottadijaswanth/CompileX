@@ -42,7 +42,7 @@ function setViewport(isMobile: boolean) {
   }));
 }
 
-describe('CompileX App (Phase 1 & 2)', () => {
+describe('CompileX App (UI & Execution Shell)', () => {
   let testDb: CompileXDatabase;
 
   beforeEach(async () => {
@@ -50,7 +50,7 @@ describe('CompileX App (Phase 1 & 2)', () => {
     testDb = new CompileXDatabase(`app-test-${Date.now()}-${Math.random()}`);
   });
 
-  it('renders the desktop workspace with persisted starter project and Monaco editor', async () => {
+  it('renders the simplified toolbar with active filename left of Run and no language dropdown or Run All button', async () => {
     render(<App database={testDb} />);
 
     expect(screen.getByText('CompileX')).toBeInTheDocument();
@@ -60,11 +60,46 @@ describe('CompileX App (Phase 1 & 2)', () => {
       'python',
     );
     expect(screen.getByText('Saved')).toBeInTheDocument();
-    expect(screen.getAllByRole('button', { name: /run$/i })[0]).toBeEnabled();
-    expect(screen.getByRole('button', { name: /run all/i })).toBeEnabled();
+    expect(screen.getByTestId('active-run-filename')).toHaveTextContent('main.py');
+    expect(screen.getAllByRole('button', { name: /^Run$/i })[0]).toBeEnabled();
+    expect(screen.queryByLabelText('Programming language')).not.toBeInTheDocument();
+    expect(
+      within(screen.getByRole('banner')).queryByRole('button', { name: /run all/i }),
+    ).not.toBeInTheDocument();
   });
 
-  it('creates a new C++ project and opens its starter file', async () => {
+  it('switches activity bar tools cleanly and removes runtime explanation from Settings', async () => {
+    render(<App database={testDb} />);
+    await screen.findByTestId('mock-monaco-editor');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Test Cases' }));
+    expect(screen.getByRole('tab', { name: 'Test Cases' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    expect(screen.getByRole('button', { name: 'Run All' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Terminal' }));
+    expect(screen.getByRole('tab', { name: 'Terminal' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Run Console' }));
+    expect(screen.getByRole('tab', { name: 'Console' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Workspace Settings' }));
+    const settingsDialog = screen.getByRole('dialog', { name: 'Workspace Settings' });
+    expect(
+      within(settingsDialog).queryByText(/Browser Execution Runtimes/i),
+    ).not.toBeInTheDocument();
+    fireEvent.click(within(settingsDialog).getByRole('button', { name: 'Done' }));
+  });
+
+  it('creates a new C++ project, updates active filename in toolbar, and disables Run when no file is open', async () => {
     render(<App database={testDb} />);
     await screen.findByTestId('mock-monaco-editor');
 
@@ -81,6 +116,11 @@ describe('CompileX App (Phase 1 & 2)', () => {
 
     expect(screen.getByTestId('mock-monaco-editor')).toHaveAttribute('data-language', 'cpp');
     expect(screen.getByRole('tab', { name: /main\.cpp/i })).toBeInTheDocument();
+    expect(screen.getByTestId('active-run-filename')).toHaveTextContent('main.cpp');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close main.cpp' }));
+    expect(screen.getByTestId('active-run-filename')).toHaveTextContent('No file selected');
+    expect(screen.getAllByRole('button', { name: /^Run$/i })[0]).toBeDisabled();
   });
 
   it('creates a file, asks confirmation before deleting it, and switches themes', async () => {
@@ -95,6 +135,7 @@ describe('CompileX App (Phase 1 & 2)', () => {
     fireEvent.click(within(createDialog).getByRole('button', { name: 'Create' }));
 
     expect(screen.getByRole('tab', { name: /Test\.java/i })).toBeInTheDocument();
+    expect(screen.getByTestId('active-run-filename')).toHaveTextContent('Test.java');
     expect(screen.getByTestId('mock-monaco-editor')).toHaveAttribute('data-language', 'java');
 
     fireEvent.click(screen.getByRole('button', { name: 'Actions for Test.java' }));

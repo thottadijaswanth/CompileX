@@ -10,7 +10,6 @@ import {
 import { getBrowserRunner } from '../runtime/runnerRegistry';
 import {
   evaluateTestCaseResponse,
-  type ComparisonMode,
   type TestCaseExecutionResult,
 } from '../utils/testCases';
 
@@ -20,7 +19,6 @@ export function useTestCases(
 ) {
   const [testCases, setTestCases] = useState<TestCase[]>([]);
   const [results, setResults] = useState<Record<string, TestCaseExecutionResult>>({});
-  const [comparisonMode, setComparisonMode] = useState<ComparisonMode>('normalized');
   const [isRunningAll, setIsRunningAll] = useState(false);
   const [batchError, setBatchError] = useState<string | null>(null);
   const batchScopeTokenRef = useRef(0);
@@ -63,13 +61,13 @@ export function useTestCases(
       name: `TC${nextNum}`,
       input: '',
       expectedOutput: '',
-      comparisonMode,
+      comparisonMode: 'strict',
       createdAt: now,
       updatedAt: now,
     };
     setTestCases((prev) => [...prev, item]);
     await database.testCases.put(item);
-  }, [projectId, testCases.length, comparisonMode, database]);
+  }, [projectId, testCases.length, database]);
 
   const updateTestCase = useCallback(
     async (id: string, partial: Partial<Pick<TestCase, 'name' | 'input' | 'expectedOutput'>>) => {
@@ -119,7 +117,6 @@ export function useTestCases(
       language: LanguageId,
       projectNodes: FileSystemNode[],
       activeFileId: string | null,
-      modeOverride?: ComparisonMode,
       expectedScopeToken?: number,
     ) => {
       const scopeToken = expectedScopeToken ?? batchScopeTokenRef.current;
@@ -163,11 +160,7 @@ export function useTestCases(
           return;
         }
 
-        const evaluated = evaluateTestCaseResponse(
-          testCase,
-          payload,
-          modeOverride ?? comparisonMode,
-        );
+        const evaluated = evaluateTestCaseResponse(testCase, payload);
         setResults((prev) => ({ ...prev, [testCase.id]: evaluated }));
       } catch (err) {
         if (batchScopeTokenRef.current !== scopeToken) return;
@@ -189,7 +182,7 @@ export function useTestCases(
         setBatchError(message);
       }
     },
-    [comparisonMode, projectId],
+    [projectId],
   );
 
   const runSingleTestCase = useCallback(
@@ -206,7 +199,6 @@ export function useTestCases(
         language,
         projectNodes,
         activeFileId,
-        undefined,
         batchScopeTokenRef.current,
       );
     },
@@ -226,7 +218,7 @@ export function useTestCases(
       try {
         for (const tc of testCases) {
           if (batchScopeTokenRef.current !== scopeToken) break;
-          await executeSingle(tc, language, projectNodes, activeFileId, undefined, scopeToken);
+          await executeSingle(tc, language, projectNodes, activeFileId, scopeToken);
         }
       } finally {
         if (batchScopeTokenRef.current === scopeToken) {
@@ -240,8 +232,6 @@ export function useTestCases(
   return {
     testCases,
     results,
-    comparisonMode,
-    setComparisonMode,
     isRunningAll,
     batchError,
     addTestCase,
