@@ -1,8 +1,10 @@
 # CompileX
 
-**Your Code. Your Environment. Your Rules.**
+**You code. Your environment. Your rules.**
 
-CompileX is a responsive, zero-backend, browser-based online IDE supporting **C**, **C++**, **Java**, and **Python**. It runs entirely client-side using **WebAssembly** and **Web Workers**, persists all projects locally in **IndexedDB**, and deploys at **₹0 recurring cost** as a static site on **Cloudflare Pages**.
+**Live Demo:** [Open CompileX IDE](https://compilex.codeeditor.workers.dev/)
+
+CompileX is a responsive, zero-backend, browser-based online IDE supporting **C**, **C++**, **Java**, and **Python**. It runs entirely client-side using **WebAssembly** and **Web Workers**, persists all projects locally in **IndexedDB**, and deploys at **₹0 recurring cost** as a static site on **Cloudflare Workers**.
 
 ## Features
 
