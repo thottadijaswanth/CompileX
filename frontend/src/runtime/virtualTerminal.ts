@@ -1,8 +1,34 @@
 import type { FileSystemNode, LanguageId, NodeType } from '../types/ide';
 import { getNodePath, validateNodeName } from '../utils/fileTree';
+import { generateExecutionId } from './executionContext';
 import { getBrowserRunner } from './runnerRegistry';
+import { extractJavaClassNameFromSource } from './runners/JavaCheerpJRunner';
+import type { VirtualFileEntry } from './types';
 
 const SHELL_METACHARS = /[;&|`$<>()\r\n]/;
+
+interface ProjectCompiledTargets {
+  javaMainClasses: Map<string, string>;
+  nativeExecutables: Map<string, { language: 'c' | 'cpp'; entryFile: string }>;
+}
+
+const compiledTargetsByProject = new Map<string, ProjectCompiledTargets>();
+
+function getProjectCompiledTargets(projectId: string): ProjectCompiledTargets {
+  let entry = compiledTargetsByProject.get(projectId);
+  if (!entry) {
+    entry = {
+      javaMainClasses: new Map(),
+      nativeExecutables: new Map(),
+    };
+    compiledTargetsByProject.set(projectId, entry);
+  }
+  return entry;
+}
+
+export function clearProjectCompiledTargets(projectId: string): void {
+  compiledTargetsByProject.delete(projectId);
+}
 
 export interface VirtualTerminalOps {
   projectId: string;
@@ -16,12 +42,90 @@ export interface VirtualTerminalOps {
   deleteNode: (nodeId: string) => void;
 }
 
+export interface VirtualTerminalInteractiveRequest {
+  language: LanguageId;
+  entryFile: string;
+  label: string;
+}
+
 export interface VirtualTerminalResult {
   exitCode: number;
   stdout: string;
   stderr: string;
   cwd: string;
   clear?: boolean;
+  interactiveRun?: VirtualTerminalInteractiveRequest;
+}
+
+interface ParsedCompilerFlags {
+  positionals: string[];
+  outputTarget?: string;
+}
+
+const FLAGS_WITH_VALUE = new Set([
+  '-o',
+  '-d',
+  '-cp',
+  '-classpath',
+  '-sourcepath',
+  '-I',
+  '-isystem',
+  '-include',
+  '-x',
+  '-target',
+  '-encoding',
+]);
+
+export function parseCompilerArgs(args: string[]): ParsedCompilerFlags {
+  const positionals: string[] = [];
+  let outputTarget: string | undefined;
+
+  for (let i = 0; i < args.length; i += 1) {
+    const token = args[i]!;
+    if (token === '-o' || token === '-d') {
+      const next = args[i + 1];
+      if (next !== undefined) {
+        if (token === '-o') outputTarget = next;
+        i += 1;
+      }
+      continue;
+    }
+    if (FLAGS_WITH_VALUE.has(token)) {
+      if (i + 1 < args.length) {
+        i += 1;
+      }
+      continue;
+    }
+    if (token.startsWith('-')) {
+      if (token.startsWith('-o') && token.length > 2) {
+        outputTarget = token.slice(2);
+      }
+      continue;
+    }
+    positionals.push(token);
+  }
+
+  return { positionals, outputTarget };
+}
+
+function findMatchingProjectFile(
+  files: VirtualFileEntry[],
+  resolvedPath: string,
+): VirtualFileEntry | undefined {
+  const clean = resolvedPath.replace(/\\/g, '/').replace(/^\/+/, '');
+  return (
+    files.find((f) => f.path === clean) ??
+    files.find((f) => f.path.toLowerCase() === clean.toLowerCase())
+  );
+}
+
+function inferLanguageFromPath(filePath: string): LanguageId | null {
+  const lower = filePath.toLowerCase();
+  if (lower.endsWith('.py')) return 'python';
+  if (lower.endsWith('.java')) return 'java';
+  if (lower.endsWith('.c')) return 'c';
+  if (/\.(cpp|cc|cxx)$/i.test(lower)) return 'cpp';
+  return null;
 }
 
 export function tokenizeVirtualCommand(input: string): string[] {
@@ -123,7 +227,8 @@ export async function executeVirtualTerminalCommand(
       stdout:
         'Supported restricted virtual workspace commands:\n' +
         '  Filesystem : ls, dir, pwd, cd <dir>, mkdir <dir>, touch <file>, cat <file>, rm <path>, clear, help\n' +
-        '  Runtimes   : python [file.py], gcc/clang [file.c], g++/clang++ [file.cpp], javac/java [Main.java]\n' +
+        '  Compile    : javac <file.java>, gcc <file.c> [-o out], g++ <file.cpp> [-o out]\n' +
+        '  Execute    : java <MainClass | file.java>, ./<out>, python <file.py>, run <file>\n' +
         'All commands operate strictly inside the virtual project workspace.\n',
       stderr: '',
     };
@@ -270,6 +375,80 @@ export async function executeVirtualTerminalCommand(
     return { exitCode: 0, stdout: '', stderr: '', cwd };
   }
 
+  const projectFiles: VirtualFileEntry[] = ops.nodes
+    .filter((n) => n.type === 'file')
+    .map((n) => ({
+      path: getNodePath(ops.nodes, n.id) || n.name,
+      content: n.content ?? '',
+    }));
+
+  const cache = getProjectCompiledTargets(ops.projectId);
+  const parsed = parseCompilerArgs(args);
+
+  if (cmd === 'run') {
+    const target = parsed.positionals[0];
+    if (!target) {
+      return { exitCode: 1, stdout: '', stderr: 'Usage: run <file>\n', cwd };
+    }
+    const resolved = resolveVirtualPath(cwd, target);
+    const fileMatch = findMatchingProjectFile(projectFiles, resolved);
+    if (!fileMatch) {
+      return {
+        exitCode: 1,
+        stdout: '',
+        stderr: `run: ${target}: No such file or directory\n`,
+        cwd,
+      };
+    }
+    const lang = inferLanguageFromPath(fileMatch.path);
+    if (!lang) {
+      return {
+        exitCode: 1,
+        stdout: '',
+        stderr: `run: unsupported source file extension: ${fileMatch.path}\n`,
+        cwd,
+      };
+    }
+    return {
+      exitCode: 0,
+      stdout: '',
+      stderr: '',
+      cwd,
+      interactiveRun: {
+        language: lang,
+        entryFile: fileMatch.path,
+        label: fileMatch.path,
+      },
+    };
+  }
+
+  // Handle ./binary or compiled executable name
+  const normalizedExecArg = resolveVirtualPath(cwd, cmd).toLowerCase();
+  const compiledExec = cache.nativeExecutables.get(normalizedExecArg);
+  if (compiledExec) {
+    const entryExists = findMatchingProjectFile(projectFiles, compiledExec.entryFile);
+    if (!entryExists) {
+      cache.nativeExecutables.delete(normalizedExecArg);
+      return {
+        exitCode: 1,
+        stdout: '',
+        stderr: `${cmd}: source file "${compiledExec.entryFile}" no longer exists.\n`,
+        cwd,
+      };
+    }
+    return {
+      exitCode: 0,
+      stdout: '',
+      stderr: '',
+      cwd,
+      interactiveRun: {
+        language: compiledExec.language,
+        entryFile: entryExists.path,
+        label: cmd,
+      },
+    };
+  }
+
   const mapCommandToLanguage = (): LanguageId | null => {
     if (cmd === 'python' || cmd === 'python3') return 'python';
     if (cmd === 'gcc' || cmd === 'clang') return 'c';
@@ -288,45 +467,207 @@ export async function executeVirtualTerminalCommand(
     };
   }
 
-  const projectFiles = ops.nodes
-    .filter((n) => n.type === 'file')
-    .map((n) => ({
-      path: getNodePath(ops.nodes, n.id) || n.name,
-      content: n.content ?? '',
-    }));
-
-  const firstNonFlag = args.find((a) => !a.startsWith('-'));
-  let entryFile: string | undefined;
-  if (firstNonFlag) {
-    const resolvedArg = resolveVirtualPath(cwd, firstNonFlag);
-    if (lang === 'java' && !resolvedArg.toLowerCase().endsWith('.java')) {
-      entryFile = `${resolvedArg}.java`;
-    } else {
-      entryFile = resolvedArg;
+  if (lang === 'python') {
+    const target = parsed.positionals[0];
+    if (!target) {
+      return { exitCode: 1, stdout: '', stderr: 'Usage: python <file.py>\n', cwd };
     }
-  }
-
-  const runner = getBrowserRunner(lang);
-  const result = await runner.runBatch({
-    language: lang,
-    files: projectFiles,
-    entryFile,
-    stdin: '',
-  });
-
-  if (cmd === 'javac' && result.status === 'completed') {
+    const resolved = resolveVirtualPath(cwd, target);
+    const fileMatch = findMatchingProjectFile(projectFiles, resolved);
+    if (!fileMatch) {
+      return {
+        exitCode: 1,
+        stdout: '',
+        stderr: `${cmd}: can't open file '${target}': No such file or directory\n`,
+        cwd,
+      };
+    }
     return {
       exitCode: 0,
-      stdout: 'Java compilation succeeded (run "java Main" to execute).\n',
+      stdout: '',
+      stderr: '',
+      cwd,
+      interactiveRun: {
+        language: 'python',
+        entryFile: fileMatch.path,
+        label: fileMatch.path,
+      },
+    };
+  }
+
+  if (cmd === 'javac') {
+    const sourceTargets = parsed.positionals;
+    if (sourceTargets.length === 0) {
+      return { exitCode: 1, stdout: '', stderr: 'javac: no source files specified\n', cwd };
+    }
+    let primaryMatch: VirtualFileEntry | undefined;
+    for (const rawTarget of sourceTargets) {
+      const resolved = resolveVirtualPath(cwd, rawTarget);
+      const match = findMatchingProjectFile(projectFiles, resolved);
+      if (!match) {
+        return {
+          exitCode: 1,
+          stdout: '',
+          stderr: `javac: file not found: ${resolved}\n`,
+          cwd,
+        };
+      }
+      if (!primaryMatch) primaryMatch = match;
+    }
+
+    const runner = getBrowserRunner('java');
+    const result = await runner.runBatch({
+      executionId: generateExecutionId('term_javac'),
+      projectId: ops.projectId,
+      language: 'java',
+      files: projectFiles,
+      entryFile: primaryMatch!.path,
+      stdin: '',
+      compileOnly: true,
+    });
+
+    if (result.status !== 'completed') {
+      return {
+        exitCode: result.exitCode ?? 1,
+        stdout: result.stdout,
+        stderr: result.compileOutput || result.stderr,
+        cwd,
+      };
+    }
+
+    const detectedClass = extractJavaClassNameFromSource(primaryMatch!);
+    cache.javaMainClasses.set(detectedClass.toLowerCase(), primaryMatch!.path);
+    const simpleName = detectedClass.includes('.')
+      ? detectedClass.slice(detectedClass.lastIndexOf('.') + 1)
+      : detectedClass;
+    cache.javaMainClasses.set(simpleName.toLowerCase(), primaryMatch!.path);
+
+    return {
+      exitCode: 0,
+      stdout: `Compiled ${primaryMatch!.path} (${detectedClass}). Run "java ${detectedClass}" or "java ${primaryMatch!.path}" to execute.\n`,
       stderr: result.stderr,
       cwd,
     };
   }
 
+  if (cmd === 'java') {
+    const target = parsed.positionals[0];
+    if (!target) {
+      return {
+        exitCode: 1,
+        stdout: '',
+        stderr: 'Usage: java <MainClass | file.java>\n',
+        cwd,
+      };
+    }
+
+    const resolvedRaw = resolveVirtualPath(cwd, target);
+    let matchedEntry: VirtualFileEntry | undefined;
+
+    if (resolvedRaw.toLowerCase().endsWith('.java')) {
+      matchedEntry = findMatchingProjectFile(projectFiles, resolvedRaw);
+    } else {
+      const asJavaPath = findMatchingProjectFile(projectFiles, `${resolvedRaw}.java`);
+      if (asJavaPath) {
+        matchedEntry = asJavaPath;
+      } else {
+        const cachedPath = cache.javaMainClasses.get(target.toLowerCase());
+        if (cachedPath) {
+          matchedEntry = findMatchingProjectFile(projectFiles, cachedPath);
+        }
+        if (!matchedEntry) {
+          const javaFiles = projectFiles.filter((f) => f.path.toLowerCase().endsWith('.java'));
+          const cwdPrefix = cwd ? `${cwd.toLowerCase()}/` : '';
+          const ordered = [
+            ...javaFiles.filter((f) => f.path.toLowerCase().startsWith(cwdPrefix)),
+            ...javaFiles.filter((f) => !f.path.toLowerCase().startsWith(cwdPrefix)),
+          ];
+          matchedEntry =
+            ordered.find((f) => extractJavaClassNameFromSource(f) === target) ??
+            ordered.find(
+              (f) => extractJavaClassNameFromSource(f).toLowerCase() === target.toLowerCase(),
+            );
+        }
+      }
+    }
+
+    if (!matchedEntry) {
+      return {
+        exitCode: 1,
+        stdout: '',
+        stderr: `Error: Could not find or load main class ${target}\n(Tip: pass a .java path relative to /${cwd} or compile first with "javac <file>.java")\n`,
+        cwd,
+      };
+    }
+
+    return {
+      exitCode: 0,
+      stdout: '',
+      stderr: '',
+      cwd,
+      interactiveRun: {
+        language: 'java',
+        entryFile: matchedEntry.path,
+        label: matchedEntry.path,
+      },
+    };
+  }
+
+  // gcc / clang / g++ / clang++
+  if (parsed.positionals.length === 0) {
+    return { exitCode: 1, stdout: '', stderr: `${cmd}: no input files\n`, cwd };
+  }
+
+  const matchedSources: VirtualFileEntry[] = [];
+  for (const rawTarget of parsed.positionals) {
+    const resolved = resolveVirtualPath(cwd, rawTarget);
+    const match = findMatchingProjectFile(projectFiles, resolved);
+    if (!match) {
+      return {
+        exitCode: 1,
+        stdout: '',
+        stderr: `${cmd}: ${rawTarget}: No such file or directory\n`,
+        cwd,
+      };
+    }
+    matchedSources.push(match);
+  }
+
+  const entrySource =
+    matchedSources.find((f) => /\b(?:int|void)\s+main\s*\(/.test(f.content)) ??
+    matchedSources[0]!;
+
+  const runner = getBrowserRunner(lang);
+  const compileResult = await runner.runBatch({
+    executionId: generateExecutionId(`term_${cmd}`),
+    projectId: ops.projectId,
+    language: lang,
+    files: projectFiles,
+    entryFile: entrySource.path,
+    stdin: '',
+    compileOnly: true,
+  });
+
+  if (compileResult.status !== 'completed') {
+    return {
+      exitCode: compileResult.exitCode ?? 1,
+      stdout: compileResult.stdout,
+      stderr: compileResult.compileOutput || compileResult.stderr,
+      cwd,
+    };
+  }
+
+  const outArg = parsed.outputTarget || 'a.out';
+  const outRel = resolveVirtualPath(cwd, outArg).toLowerCase();
+  cache.nativeExecutables.set(outRel, {
+    language: lang as 'c' | 'cpp',
+    entryFile: entrySource.path,
+  });
+
   return {
-    exitCode: result.exitCode ?? (result.status === 'completed' ? 0 : 1),
-    stdout: result.stdout,
-    stderr: result.compileOutput || result.stderr,
+    exitCode: 0,
+    stdout: `Compiled ${entrySource.path} -> ./${outArg} (run "./${outArg}" to execute)\n`,
+    stderr: compileResult.stderr,
     cwd,
   };
 }

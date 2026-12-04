@@ -8,11 +8,19 @@ export interface WorkspaceMetaRecord {
   hasInitialized: boolean;
 }
 
+export interface TerminalSessionRecord {
+  projectId: string;
+  cwd: string;
+  history: string[];
+  updatedAt: number;
+}
+
 export class CompileXDatabase extends Dexie {
   projects!: Table<Project, string>;
   nodes!: Table<FileSystemNode, string>;
   testCases!: Table<TestCase, string>;
   meta!: Table<WorkspaceMetaRecord, string>;
+  terminalSessions!: Table<TerminalSessionRecord, string>;
 
   constructor(name = 'CompileXDB') {
     super(name);
@@ -21,6 +29,13 @@ export class CompileXDatabase extends Dexie {
       nodes: 'id, projectId, parentId, [projectId+parentId]',
       testCases: 'id, projectId',
       meta: 'key',
+    });
+    this.version(2).stores({
+      projects: 'id, updatedAt',
+      nodes: 'id, projectId, parentId, [projectId+parentId]',
+      testCases: 'id, projectId',
+      meta: 'key',
+      terminalSessions: 'projectId',
     });
   }
 }

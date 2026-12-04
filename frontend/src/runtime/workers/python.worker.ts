@@ -8,6 +8,7 @@ import { sanitizeVirtualPath } from './workerHelpers';
 
 interface RunRequestMessage {
   type: 'run';
+  executionId: string;
   baseUrl: string;
   files: VirtualFileEntry[];
   entryFile: string;
@@ -85,18 +86,28 @@ self.onmessage = async (event: MessageEvent<RunRequestMessage>) => {
   const msg = event.data;
   if (msg.type !== 'run') return;
 
+  const executionId = msg.executionId || `python_${Date.now()}`;
+  const post = (payload: Record<string, unknown>) => {
+    self.postMessage({ ...payload, executionId });
+  };
+
   const startWall = performance.now();
   let totalOutputBytes = 0;
   let truncated = false;
 
   try {
-    self.postMessage({ type: 'status', status: 'loading_runtime', message: 'Loading Python (Pyodide)...' });
+    post({
+      type: 'status',
+      status: 'loading_runtime',
+      message: 'Loading Python (Pyodide)...',
+    });
     const pyodide = await ensurePyodide(msg.baseUrl);
 
     const workspaceRoot = '/workspace';
     pyodide.FS.mkdirTree(workspaceRoot);
     clearWorkspaceDir(pyodide.FS, workspaceRoot);
 
+    const writtenPaths = new Set<string>();
     for (const file of msg.files) {
       const safeRel = sanitizeVirtualPath(file.path);
       const fullPath = `${workspaceRoot}/${safeRel}`;
@@ -105,12 +116,28 @@ self.onmessage = async (event: MessageEvent<RunRequestMessage>) => {
         pyodide.FS.mkdirTree(fullPath.slice(0, slashIdx));
       }
       pyodide.FS.writeFile(fullPath, file.content);
+      writtenPaths.add(safeRel.toLowerCase());
     }
 
     const safeEntry = sanitizeVirtualPath(msg.entryFile);
+    if (!writtenPaths.has(safeEntry.toLowerCase())) {
+      post({
+        type: 'stderr',
+        data: `Python entry file not found: ${safeEntry}\n`,
+      });
+      post({
+        type: 'exit',
+        status: 'error',
+        exitCode: 1,
+        durationMs: Math.round(performance.now() - startWall),
+        truncated: false,
+      });
+      return;
+    }
+
     const stdinSource: StdinByteSource = msg.sab
       ? createWorkerSabStdinSource(msg.sab, () => {
-          self.postMessage({ type: 'waiting_stdin' });
+          post({ type: 'waiting_stdin' });
         })
       : createBufferedStdinSource(msg.bufferedStdin ?? '');
 
@@ -129,7 +156,7 @@ self.onmessage = async (event: MessageEvent<RunRequestMessage>) => {
           stream: true,
         });
         if (text) {
-          self.postMessage({ type: channel, data: text });
+          post({ type: channel, data: text });
         }
       }
       if (buf.byteLength > remaining) {
@@ -155,20 +182,27 @@ self.onmessage = async (event: MessageEvent<RunRequestMessage>) => {
       isatty: isInteractiveTty,
     });
 
-    self.postMessage({ type: 'status', status: 'running', message: 'Running Python...' });
+    post({ type: 'status', status: 'running', message: `Running ${safeEntry}...` });
     const runStarted = performance.now();
 
+    const entryFullPath = `${workspaceRoot}/${safeEntry}`;
+    const entrySlash = entryFullPath.lastIndexOf('/');
+    const entryDir = entrySlash > 0 ? entryFullPath.slice(0, entrySlash) : workspaceRoot;
+
     const runnerScript = `
-import os, sys, runpy
+import os, sys, runpy, importlib
 os.chdir(${JSON.stringify(workspaceRoot)})
-if ${JSON.stringify(workspaceRoot)} not in sys.path:
-    sys.path.insert(0, ${JSON.stringify(workspaceRoot)})
+sys.path = [p for p in sys.path if not (isinstance(p, str) and p.startswith(${JSON.stringify(workspaceRoot)}))]
+sys.path.insert(0, ${JSON.stringify(workspaceRoot)})
+if ${JSON.stringify(entryDir)} != ${JSON.stringify(workspaceRoot)}:
+    sys.path.insert(0, ${JSON.stringify(entryDir)})
 for _k in list(sys.modules.keys()):
     _mod = sys.modules.get(_k)
     _file = getattr(_mod, '__file__', None)
     if isinstance(_file, str) and _file.startswith(${JSON.stringify(workspaceRoot)}):
         sys.modules.pop(_k, None)
-runpy.run_path(${JSON.stringify(`${workspaceRoot}/${safeEntry}`)}, run_name='__main__')
+importlib.invalidate_caches()
+runpy.run_path(${JSON.stringify(entryFullPath)}, run_name='__main__')
 `;
 
     let exitCode = 0;
@@ -188,16 +222,16 @@ runpy.run_path(${JSON.stringify(`${workspaceRoot}/${safeEntry}`)}, run_name='__m
       } else {
         finalStatus = 'runtime_error';
         exitCode = 1;
-        self.postMessage({ type: 'stderr', data: `${message}\n` });
+        post({ type: 'stderr', data: `${message}\n` });
       }
     }
 
     const tailOut = outDecoder.decode();
-    if (tailOut) self.postMessage({ type: 'stdout', data: tailOut });
+    if (tailOut) post({ type: 'stdout', data: tailOut });
     const tailErr = errDecoder.decode();
-    if (tailErr) self.postMessage({ type: 'stderr', data: tailErr });
+    if (tailErr) post({ type: 'stderr', data: tailErr });
 
-    self.postMessage({
+    post({
       type: 'exit',
       status: finalStatus,
       exitCode,
@@ -206,8 +240,8 @@ runpy.run_path(${JSON.stringify(`${workspaceRoot}/${safeEntry}`)}, run_name='__m
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    self.postMessage({ type: 'stderr', data: `Python runtime error: ${message}\n` });
-    self.postMessage({
+    post({ type: 'stderr', data: `Python runtime error: ${message}\n` });
+    post({
       type: 'exit',
       status: 'error',
       exitCode: 1,

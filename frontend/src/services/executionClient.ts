@@ -1,5 +1,9 @@
 import type { FileSystemNode, LanguageId } from '../types/ide';
 import { getNodePath } from '../utils/fileTree';
+export {
+  computeSourceVersion,
+  generateExecutionId,
+} from '../runtime/executionContext';
 
 export interface SourceFilePayload {
   path: string;

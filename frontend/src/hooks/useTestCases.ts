@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FileSystemNode, LanguageId, TestCase } from '../types/ide';
 import { CompileXDatabase, db } from '../database/db';
 import { createId } from '../utils/id';
 import {
   buildSourceSnapshot,
+  generateExecutionId,
   getEntryFilePath,
 } from '../services/executionClient';
 import { getBrowserRunner } from '../runtime/runnerRegistry';
@@ -22,11 +23,14 @@ export function useTestCases(
   const [comparisonMode, setComparisonMode] = useState<ComparisonMode>('normalized');
   const [isRunningAll, setIsRunningAll] = useState(false);
   const [batchError, setBatchError] = useState<string | null>(null);
+  const batchScopeTokenRef = useRef(0);
 
   useEffect(() => {
     let cancelled = false;
+    batchScopeTokenRef.current += 1;
     setResults({});
     setBatchError(null);
+    setIsRunningAll(false);
 
     if (!projectId) {
       setTestCases([]);
@@ -116,12 +120,18 @@ export function useTestCases(
       projectNodes: FileSystemNode[],
       activeFileId: string | null,
       modeOverride?: ComparisonMode,
+      expectedScopeToken?: number,
     ) => {
+      const scopeToken = expectedScopeToken ?? batchScopeTokenRef.current;
       const files = buildSourceSnapshot(projectNodes);
       if (files.length === 0) {
-        setBatchError('Project has no source files to execute.');
+        if (batchScopeTokenRef.current === scopeToken) {
+          setBatchError('Project has no source files to execute.');
+        }
         return;
       }
+
+      if (batchScopeTokenRef.current !== scopeToken) return;
 
       setBatchError(null);
       setResults((prev) => ({
@@ -137,14 +147,21 @@ export function useTestCases(
 
       const entryFile = getEntryFilePath(projectNodes, activeFileId, language);
       const runner = getBrowserRunner(language);
+      const executionId = generateExecutionId(`tc_${language}`);
 
       try {
         const payload = await runner.runBatch({
+          executionId,
+          projectId: projectId ?? 'default',
           language,
           files,
           entryFile,
           stdin: testCase.input,
         });
+
+        if (batchScopeTokenRef.current !== scopeToken || payload.executionId !== executionId) {
+          return;
+        }
 
         const evaluated = evaluateTestCaseResponse(
           testCase,
@@ -153,6 +170,7 @@ export function useTestCases(
         );
         setResults((prev) => ({ ...prev, [testCase.id]: evaluated }));
       } catch (err) {
+        if (batchScopeTokenRef.current !== scopeToken) return;
         const message =
           err instanceof Error
             ? err.message
@@ -171,7 +189,7 @@ export function useTestCases(
         setBatchError(message);
       }
     },
-    [comparisonMode],
+    [comparisonMode, projectId],
   );
 
   const runSingleTestCase = useCallback(
@@ -183,7 +201,14 @@ export function useTestCases(
     ) => {
       const target = testCases.find((tc) => tc.id === testCaseId);
       if (!target) return;
-      await executeSingle(target, language, projectNodes, activeFileId);
+      await executeSingle(
+        target,
+        language,
+        projectNodes,
+        activeFileId,
+        undefined,
+        batchScopeTokenRef.current,
+      );
     },
     [testCases, executeSingle],
   );
@@ -195,14 +220,18 @@ export function useTestCases(
       activeFileId: string | null,
     ) => {
       if (testCases.length === 0) return;
+      const scopeToken = ++batchScopeTokenRef.current;
       setIsRunningAll(true);
       setBatchError(null);
       try {
         for (const tc of testCases) {
-          await executeSingle(tc, language, projectNodes, activeFileId);
+          if (batchScopeTokenRef.current !== scopeToken) break;
+          await executeSingle(tc, language, projectNodes, activeFileId, undefined, scopeToken);
         }
       } finally {
-        setIsRunningAll(false);
+        if (batchScopeTokenRef.current === scopeToken) {
+          setIsRunningAll(false);
+        }
       }
     },
     [testCases, executeSingle],

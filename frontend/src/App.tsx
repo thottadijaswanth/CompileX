@@ -43,7 +43,9 @@ const IdeWorkspace: React.FC<{ database?: CompileXDatabase }> = ({ database }) =
     dismissSaveError,
   } = useWorkspace();
 
-  const { runState, startRun, sendInput, stopRun, clearConsole } = useInteractiveRun();
+  const { runState, startRun, sendInput, stopRun, clearConsole } = useInteractiveRun(
+    activeProject?.id ?? null,
+  );
   const {
     testCases,
     results: testResults,
@@ -262,23 +264,37 @@ const IdeWorkspace: React.FC<{ database?: CompileXDatabase }> = ({ database }) =
       {isMobile ? (
         <>
           <main className="cx-main" style={{ flexDirection: 'column' }}>
-            {mobileView === 'editor' ? (
-              <div className="cx-center-col" style={{ flex: 1 }}>
-                <EditorTabs />
-                <MobileQuickBar editorControlRef={editorControlRef} />
-                <CodeEditor
-                  isMobile
-                  revealTarget={revealTarget}
-                  onCursorChange={setCursor}
-                  controlRef={editorControlRef}
-                  onCreateNewFile={() => setShowNewFileModal(true)}
-                  onCreateNewProject={() => setShowNewProjectModal(true)}
-                />
-              </div>
-            ) : (
+            <div
+              className="cx-center-col"
+              style={{
+                flex: 1,
+                display: mobileView === 'editor' ? 'flex' : 'none',
+              }}
+            >
+              <EditorTabs />
+              <MobileQuickBar editorControlRef={editorControlRef} />
+              <CodeEditor
+                isMobile
+                revealTarget={revealTarget}
+                onCursorChange={setCursor}
+                controlRef={editorControlRef}
+                onCreateNewFile={() => setShowNewFileModal(true)}
+                onCreateNewProject={() => setShowNewProjectModal(true)}
+              />
+            </div>
+
+            <div
+              style={{
+                flex: 1,
+                minHeight: 0,
+                display: mobileView === 'editor' ? 'none' : 'flex',
+                flexDirection: 'column',
+              }}
+            >
               <BottomPanel
-                activeTab={mobileView}
-                collapsed={false}
+                database={database}
+                activeTab={mobileView === 'editor' ? 'console' : mobileView}
+                collapsed={mobileView === 'editor'}
                 height={0}
                 isMobile
                 runState={runState}
@@ -309,7 +325,7 @@ const IdeWorkspace: React.FC<{ database?: CompileXDatabase }> = ({ database }) =
                 onSelectTab={(tab) => setMobileView(tab)}
                 onToggleCollapse={() => undefined}
               />
-            )}
+            </div>
           </main>
 
           <MobileNavBar
@@ -384,6 +400,7 @@ const IdeWorkspace: React.FC<{ database?: CompileXDatabase }> = ({ database }) =
               )}
 
               <BottomPanel
+                database={database}
                 activeTab={bottomTab}
                 collapsed={bottomCollapsed}
                 height={bottomHeight}

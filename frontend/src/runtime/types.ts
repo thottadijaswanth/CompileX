@@ -19,12 +19,22 @@ export type BrowserExecStatus =
   | 'unsupported'
   | 'error';
 
+export interface ExecutionContextMeta {
+  executionId: string;
+  projectId: string;
+  language: LanguageId;
+  entryFile?: string;
+  sourceVersion: string;
+  origin: 'console' | 'terminal' | 'batch';
+}
+
 export interface BrowserInteractiveCallbacks {
-  onStatus: (status: BrowserExecStatus, message?: string) => void;
-  onStdout: (chunk: string) => void;
-  onStderr: (chunk: string) => void;
-  onWaitingForInput?: () => void;
+  onStatus: (executionId: string, status: BrowserExecStatus, message?: string) => void;
+  onStdout: (executionId: string, chunk: string) => void;
+  onStderr: (executionId: string, chunk: string) => void;
+  onWaitingForInput?: (executionId: string) => void;
   onExit: (result: {
+    executionId: string;
     status: BrowserExecStatus;
     exitCode: number | null;
     durationMs: number;
@@ -33,21 +43,28 @@ export interface BrowserInteractiveCallbacks {
 }
 
 export interface BrowserInteractiveSession {
+  readonly executionId: string;
+  readonly projectId: string;
+  readonly entryFile?: string;
   writeStdin: (line: string) => void;
   closeStdin: () => void;
   stop: () => void;
 }
 
 export interface BrowserBatchRequest {
+  executionId?: string;
+  projectId?: string;
   language: LanguageId;
   files: VirtualFileEntry[];
   entryFile?: string;
   stdin: string;
+  compileOnly?: boolean;
   timeoutMs?: number;
   maxOutputBytes?: number;
 }
 
 export interface BrowserBatchResult {
+  executionId: string;
   status:
     | 'completed'
     | 'compilation_error'
@@ -68,6 +85,8 @@ export interface BrowserLanguageRunner {
   readonly runtimeName: string;
   startInteractive: (
     request: {
+      executionId?: string;
+      projectId?: string;
       files: VirtualFileEntry[];
       entryFile?: string;
       timeoutMs?: number;

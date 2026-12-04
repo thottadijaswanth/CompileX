@@ -3,11 +3,13 @@ import { ChevronDown, ChevronUp, ListChecks, TerminalSquare, Terminal } from 'lu
 import type { BottomPanelTab, TestCase } from '../../types/ide';
 import type { InteractiveRunState } from '../../hooks/useInteractiveRun';
 import type { ComparisonMode, TestCaseExecutionResult } from '../../utils/testCases';
+import type { CompileXDatabase } from '../../database/db';
 import { InteractiveConsole } from '../Console/InteractiveConsole';
 import { TestCasesPanel } from '../TestCases/TestCasesPanel';
 import { ProjectTerminal } from '../Terminal/ProjectTerminal';
 
 interface BottomPanelProps {
+  database?: CompileXDatabase;
   activeTab: BottomPanelTab;
   collapsed: boolean;
   height: number;
@@ -38,6 +40,7 @@ interface BottomPanelProps {
 }
 
 export const BottomPanel: React.FC<BottomPanelProps> = ({
+  database,
   activeTab,
   collapsed,
   height,
@@ -63,6 +66,8 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
   onSelectTab,
   onToggleCollapse,
 }) => {
+  const showBody = !collapsed || isMobile;
+
   return (
     <section
       className="cx-bottom-panel"
@@ -118,41 +123,72 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
         )}
       </div>
 
-      {(!collapsed || isMobile) &&
-        (activeTab === 'console' ? (
-          <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-            <InteractiveConsole
-              runState={runState}
-              canRun={canRun}
-              onRun={onRun}
-              onStop={onStop}
-              onClear={onClearConsole}
-              onSendInput={onSendInput}
-            />
-          </div>
-        ) : activeTab === 'testcases' ? (
-          <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-            <TestCasesPanel
-              testCases={testCases}
-              results={testResults}
-              comparisonMode={comparisonMode}
-              isRunningAll={isRunningAll}
-              canRun={canRun}
-              batchError={batchError}
-              onChangeComparisonMode={onChangeComparisonMode}
-              onAdd={onAddTestCase}
-              onUpdate={onUpdateTestCase}
-              onDuplicate={onDuplicateTestCase}
-              onDelete={onDeleteTestCase}
-              onRunOne={onRunOneTestCase}
-              onRunAll={onRunAllTestCases}
-            />
-          </div>
-        ) : (
-          <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-            <ProjectTerminal />
-          </div>
-        ))}
+      {/* Keep panes mounted (hidden via CSS when collapsed/inactive) so terminal and console state persist cleanly */}
+      <div
+        style={{
+          flex: 1,
+          minHeight: 0,
+          display: showBody ? 'flex' : 'none',
+          flexDirection: 'column',
+        }}
+      >
+        <div
+          style={{
+            flex: 1,
+            minHeight: 0,
+            display: activeTab === 'console' ? 'flex' : 'none',
+            flexDirection: 'column',
+          }}
+        >
+          <InteractiveConsole
+            runState={runState}
+            canRun={canRun}
+            onRun={onRun}
+            onStop={onStop}
+            onClear={onClearConsole}
+            onSendInput={onSendInput}
+          />
+        </div>
+
+        <div
+          style={{
+            flex: 1,
+            minHeight: 0,
+            display: activeTab === 'testcases' ? 'flex' : 'none',
+            flexDirection: 'column',
+          }}
+        >
+          <TestCasesPanel
+            testCases={testCases}
+            results={testResults}
+            comparisonMode={comparisonMode}
+            isRunningAll={isRunningAll}
+            canRun={canRun}
+            batchError={batchError}
+            onChangeComparisonMode={onChangeComparisonMode}
+            onAdd={onAddTestCase}
+            onUpdate={onUpdateTestCase}
+            onDuplicate={onDuplicateTestCase}
+            onDelete={onDeleteTestCase}
+            onRunOne={onRunOneTestCase}
+            onRunAll={onRunAllTestCases}
+          />
+        </div>
+
+        <div
+          style={{
+            flex: 1,
+            minHeight: 0,
+            display: activeTab === 'terminal' ? 'flex' : 'none',
+            flexDirection: 'column',
+          }}
+        >
+          <ProjectTerminal
+            database={database}
+            isVisible={showBody && activeTab === 'terminal'}
+          />
+        </div>
+      </div>
     </section>
   );
 };

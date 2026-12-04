@@ -9,9 +9,12 @@ import { sanitizeVirtualPath } from './workerHelpers';
 
 interface ClangRunMessage {
   type: 'run';
+  executionId: string;
   language: 'c' | 'cpp';
   clangModuleUrl: string;
   files: VirtualFileEntry[];
+  entryFile?: string;
+  compileOnly?: boolean;
   maxOutputBytes: number;
   sab?: SharedArrayBuffer;
   bufferedStdin?: string;
@@ -42,6 +45,17 @@ interface YoWaspClangModule {
 
 let cachedClang: YoWaspClangModule | null = null;
 let cachedClangUrl: string | null = null;
+
+function stripCComments(source: string): string {
+  return source.replace(
+    /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\/[^\n]*|\/\*[\s\S]*?\*\//g,
+    (match) => (match.startsWith('/') ? ' ' : match),
+  );
+}
+
+function definesCMain(source: string): boolean {
+  return /\b(?:int|void)\s+main\s*\(/.test(stripCComments(source));
+}
 
 async function ensureClang(moduleUrl: string): Promise<YoWaspClangModule> {
   if (cachedClang && cachedClangUrl === moduleUrl) {
@@ -77,12 +91,17 @@ self.onmessage = async (event: MessageEvent<ClangRunMessage>) => {
   const msg = event.data;
   if (msg.type !== 'run') return;
 
+  const executionId = msg.executionId || `clang_${Date.now()}`;
+  const post = (payload: Record<string, unknown>) => {
+    self.postMessage({ ...payload, executionId });
+  };
+
   const compileStarted = performance.now();
   const decoder = new TextDecoder('utf-8', { fatal: false });
   let compileLogs = '';
 
   try {
-    self.postMessage({
+    post({
       type: 'status',
       status: 'loading_runtime',
       message: `Loading ${msg.language === 'cpp' ? 'Clang++' : 'Clang'} WebAssembly compiler...`,
@@ -90,40 +109,80 @@ self.onmessage = async (event: MessageEvent<ClangRunMessage>) => {
 
     const clangMod = await ensureClang(msg.clangModuleUrl);
 
-    self.postMessage({
-      type: 'status',
-      status: 'compiling',
-      message: `Compiling ${msg.language.toUpperCase()}...`,
-    });
+    const isMatchingLang = (p: string) =>
+      msg.language === 'c' ? p.toLowerCase().endsWith('.c') : /\.(cpp|cc|cxx)$/i.test(p);
 
-    const sourceTree = buildYoWaspTree(msg.files);
-    const sourcePaths = msg.files
-      .map((f) => sanitizeVirtualPath(f.path))
-      .filter((p) =>
-        msg.language === 'c'
-          ? p.toLowerCase().endsWith('.c')
-          : /\.(cpp|cc|cxx)$/i.test(p),
-      );
+    const normalizedEntries = msg.files.map((f) => ({
+      path: sanitizeVirtualPath(f.path),
+      content: f.content,
+    }));
 
-    if (sourcePaths.length === 0) {
-      self.postMessage({
+    const langFiles = normalizedEntries.filter((f) => isMatchingLang(f.path));
+    if (langFiles.length === 0) {
+      post({
         type: 'compile_error',
-        output: `No ${msg.language.toUpperCase()} source files found.`,
+        output: `No ${msg.language.toUpperCase()} source files found.\n`,
         durationMs: Math.round(performance.now() - compileStarted),
       });
       return;
     }
 
+    let safeEntry: string | undefined;
+    if (msg.entryFile) {
+      const requested = sanitizeVirtualPath(msg.entryFile);
+      const exact = langFiles.find((f) => f.path.toLowerCase() === requested.toLowerCase());
+      if (!exact) {
+        post({
+          type: 'compile_error',
+          output: `Source file not found: ${requested}\n`,
+          durationMs: Math.round(performance.now() - compileStarted),
+        });
+        return;
+      }
+      safeEntry = exact.path;
+    } else {
+      const mainFile =
+        langFiles.find((f) => definesCMain(f.content)) ?? langFiles[0];
+      safeEntry = mainFile?.path;
+    }
+
+    const entrySlash = safeEntry ? safeEntry.lastIndexOf('/') : -1;
+    const entryDir = entrySlash >= 0 ? safeEntry!.slice(0, entrySlash) : '';
+    const multipleMains = langFiles.filter((f) => definesCMain(f.content)).length > 1;
+
+    // Exclude any OTHER file that declares its own main() so independent programs
+    // inside the same project never trigger duplicate-symbol errors.
+    const sourcePaths = langFiles
+      .filter((f) => {
+        if (!safeEntry) return true;
+        if (f.path.toLowerCase() === safeEntry.toLowerCase()) return true;
+        if (definesCMain(f.content)) return false;
+        if (multipleMains && entryDir) {
+          return f.path.toLowerCase().startsWith(`${entryDir.toLowerCase()}/`);
+        }
+        return true;
+      })
+      .map((f) => f.path);
+
+    post({
+      type: 'status',
+      status: 'compiling',
+      message: `Compiling ${safeEntry ?? msg.language.toUpperCase()}...`,
+    });
+
+    const sourceTree = buildYoWaspTree(normalizedEntries);
+    const includeArgs = entryDir ? ['-I.', `-I${entryDir}`] : ['-I.'];
+
     const args =
       msg.language === 'c'
-        ? [...sourcePaths, '-std=c17', '-Wall', '-Wextra', '-I.', '-o', 'main.wasm']
+        ? [...sourcePaths, '-std=c17', '-Wall', '-Wextra', ...includeArgs, '-o', 'main.wasm']
         : [
             ...sourcePaths,
             '-std=c++20',
             '-fno-exceptions',
             '-Wall',
             '-Wextra',
-            '-I.',
+            ...includeArgs,
             '-o',
             'main.wasm',
           ];
@@ -145,7 +204,7 @@ self.onmessage = async (event: MessageEvent<ClangRunMessage>) => {
       compileLogs += tail;
       const errText =
         compileLogs.trim() || (err instanceof Error ? err.message : 'Compilation failed.');
-      self.postMessage({
+      post({
         type: 'compile_error',
         output: `${errText}\n`,
         durationMs: Math.round(performance.now() - compileStarted),
@@ -155,7 +214,7 @@ self.onmessage = async (event: MessageEvent<ClangRunMessage>) => {
 
     const wasmArtifact = outputTree['main.wasm'];
     if (!(wasmArtifact instanceof Uint8Array)) {
-      self.postMessage({
+      post({
         type: 'compile_error',
         output: compileLogs || 'Compiler produced no main.wasm output.\n',
         durationMs: Math.round(performance.now() - compileStarted),
@@ -163,16 +222,35 @@ self.onmessage = async (event: MessageEvent<ClangRunMessage>) => {
       return;
     }
 
+    if (compileLogs.trim()) {
+      post({ type: 'stderr', data: `${compileLogs.trim()}\n` });
+    }
+
+    if (msg.compileOnly) {
+      post({
+        type: 'stdout',
+        data: `Compiled ${safeEntry ?? msg.language} successfully.\n`,
+      });
+      post({
+        type: 'exit',
+        status: 'completed',
+        exitCode: 0,
+        durationMs: Math.round(performance.now() - compileStarted),
+        truncated: false,
+      });
+      return;
+    }
+
     const stdinSource: StdinByteSource = msg.sab
       ? createWorkerSabStdinSource(msg.sab, () => {
-          self.postMessage({ type: 'waiting_stdin' });
+          post({ type: 'waiting_stdin' });
         })
       : createBufferedStdinSource(msg.bufferedStdin ?? '');
 
-    self.postMessage({
+    post({
       type: 'status',
       status: 'running',
-      message: `Running ${msg.language.toUpperCase()}...`,
+      message: `Running ${safeEntry ?? msg.language.toUpperCase()}...`,
     });
 
     const runStarted = performance.now();
@@ -180,8 +258,8 @@ self.onmessage = async (event: MessageEvent<ClangRunMessage>) => {
       args: ['main.wasm'],
       stdinSource,
       maxOutputBytes: msg.maxOutputBytes,
-      onStdout: (chunk) => self.postMessage({ type: 'stdout', data: chunk }),
-      onStderr: (chunk) => self.postMessage({ type: 'stderr', data: chunk }),
+      onStdout: (chunk) => post({ type: 'stdout', data: chunk }),
+      onStderr: (chunk) => post({ type: 'stderr', data: chunk }),
     });
 
     const finalStatus = result.truncated
@@ -190,7 +268,7 @@ self.onmessage = async (event: MessageEvent<ClangRunMessage>) => {
         ? 'completed'
         : 'runtime_error';
 
-    self.postMessage({
+    post({
       type: 'exit',
       status: finalStatus,
       exitCode: result.exitCode,
@@ -199,8 +277,8 @@ self.onmessage = async (event: MessageEvent<ClangRunMessage>) => {
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    self.postMessage({ type: 'stderr', data: `WASI execution error: ${message}\n` });
-    self.postMessage({
+    post({ type: 'stderr', data: `WASI execution error: ${message}\n` });
+    post({
       type: 'exit',
       status: 'runtime_error',
       exitCode: 1,

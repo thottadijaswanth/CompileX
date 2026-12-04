@@ -1,3 +1,4 @@
+import { generateExecutionId } from '../executionContext';
 import {
   createSharedStdinWriter,
   DEFAULT_STDIN_SAB_BYTES,
@@ -29,6 +30,8 @@ export class PythonBrowserRunner implements BrowserLanguageRunner {
 
   startInteractive(
     request: {
+      executionId?: string;
+      projectId?: string;
       files: BrowserBatchRequest['files'];
       entryFile?: string;
       timeoutMs?: number;
@@ -36,16 +39,33 @@ export class PythonBrowserRunner implements BrowserLanguageRunner {
     },
     callbacks: BrowserInteractiveCallbacks,
   ): BrowserInteractiveSession {
-    const entryFile = selectEntryFileForLanguage(request.files, 'python', request.entryFile);
+    const executionId = request.executionId ?? generateExecutionId('python');
+    const projectId = request.projectId ?? 'default';
+
+    const entryFile = request.entryFile
+      ? request.files.find(
+          (f) =>
+            f.path.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase() ===
+            request.entryFile!.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase(),
+        )?.path
+      : selectEntryFileForLanguage(request.files, 'python');
+
     if (!entryFile) {
-      callbacks.onStderr('No .py source files found in project.\n');
+      const msg = request.entryFile
+        ? `Python source file not found: ${request.entryFile}\n`
+        : 'No .py source files found in project.\n';
+      callbacks.onStderr(executionId, msg);
       callbacks.onExit({
+        executionId,
         status: 'error',
         exitCode: 1,
         durationMs: 0,
         truncated: false,
       });
       return {
+        executionId,
+        projectId,
+        entryFile: request.entryFile,
         writeStdin: () => undefined,
         closeStdin: () => undefined,
         stop: () => undefined,
@@ -77,7 +97,7 @@ export class PythonBrowserRunner implements BrowserLanguageRunner {
       finished = true;
       if (timeoutTimer !== null) window.clearTimeout(timeoutTimer);
       worker.terminate();
-      callbacks.onExit({ status, exitCode, durationMs, truncated });
+      callbacks.onExit({ executionId, status, exitCode, durationMs, truncated });
     };
 
     const armRunTimeout = () => {
@@ -90,18 +110,20 @@ export class PythonBrowserRunner implements BrowserLanguageRunner {
     worker.onmessage = (event: MessageEvent<Record<string, unknown>>) => {
       if (finished) return;
       const msg = event.data;
+      if (msg.executionId !== executionId) return;
+
       if (msg.type === 'status') {
         const status = msg.status as BrowserExecStatus;
-        callbacks.onStatus(status, msg.message as string | undefined);
+        callbacks.onStatus(executionId, status, msg.message as string | undefined);
         if (status === 'running') {
           armRunTimeout();
         }
       } else if (msg.type === 'stdout') {
-        callbacks.onStdout(String(msg.data ?? ''));
+        callbacks.onStdout(executionId, String(msg.data ?? ''));
       } else if (msg.type === 'stderr') {
-        callbacks.onStderr(String(msg.data ?? ''));
+        callbacks.onStderr(executionId, String(msg.data ?? ''));
       } else if (msg.type === 'waiting_stdin') {
-        callbacks.onWaitingForInput?.();
+        callbacks.onWaitingForInput?.(executionId);
       } else if (msg.type === 'exit') {
         finish(
           msg.status as BrowserExecStatus,
@@ -113,18 +135,21 @@ export class PythonBrowserRunner implements BrowserLanguageRunner {
     };
 
     worker.onerror = (err) => {
-      callbacks.onStderr(`Worker error: ${err.message}\n`);
+      if (finished) return;
+      callbacks.onStderr(executionId, `Worker error: ${err.message}\n`);
       finish('error', 1, Math.round(performance.now() - startedAt), false);
     };
 
     if (!sab) {
       callbacks.onStderr(
+        executionId,
         '[Notice] SharedArrayBuffer unavailable (crossOriginIsolated is false); interactive input() requires COOP/COEP headers.\n',
       );
     }
 
     worker.postMessage({
       type: 'run',
+      executionId,
       baseUrl: getAppBaseUrl(),
       files: request.files,
       entryFile,
@@ -134,6 +159,9 @@ export class PythonBrowserRunner implements BrowserLanguageRunner {
     });
 
     return {
+      executionId,
+      projectId,
+      entryFile,
       writeStdin: (line: string) => {
         stdinWriter?.pushInput(line);
       },
@@ -147,12 +175,24 @@ export class PythonBrowserRunner implements BrowserLanguageRunner {
   }
 
   runBatch(request: BrowserBatchRequest): Promise<BrowserBatchResult> {
-    const entryFile = selectEntryFileForLanguage(request.files, 'python', request.entryFile);
+    const executionId = request.executionId ?? generateExecutionId('python_batch');
+    const entryFile = request.entryFile
+      ? request.files.find(
+          (f) =>
+            f.path.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase() ===
+            request.entryFile!.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase(),
+        )?.path
+      : selectEntryFileForLanguage(request.files, 'python');
+
     if (!entryFile) {
+      const msg = request.entryFile
+        ? `Python source file not found: ${request.entryFile}`
+        : 'No .py source files found in project.';
       return Promise.resolve({
+        executionId,
         status: 'internal_error',
         stdout: '',
-        stderr: 'No .py source files found in project.',
+        stderr: msg,
         compileOutput: '',
         exitCode: 1,
         durationMs: 0,
@@ -182,6 +222,7 @@ export class PythonBrowserRunner implements BrowserLanguageRunner {
 
       let timer = window.setTimeout(() => {
         done({
+          executionId,
           status: 'timeout',
           stdout,
           stderr: stderr || `Timed out after ${timeoutMs}ms`,
@@ -193,11 +234,15 @@ export class PythonBrowserRunner implements BrowserLanguageRunner {
       }, timeoutMs + 15000);
 
       worker.onmessage = (event: MessageEvent<Record<string, unknown>>) => {
+        if (settled) return;
         const msg = event.data;
+        if (msg.executionId !== executionId) return;
+
         if (msg.type === 'status' && msg.status === 'running') {
           window.clearTimeout(timer);
           timer = window.setTimeout(() => {
             done({
+              executionId,
               status: 'timeout',
               stdout,
               stderr: stderr || `Timed out after ${timeoutMs}ms`,
@@ -214,9 +259,13 @@ export class PythonBrowserRunner implements BrowserLanguageRunner {
         } else if (msg.type === 'exit') {
           const status = msg.status as BrowserBatchResult['status'];
           done({
-            status: status === 'completed' || status === 'runtime_error' || status === 'output_limit_exceeded'
-              ? status
-              : 'internal_error',
+            executionId,
+            status:
+              status === 'completed' ||
+              status === 'runtime_error' ||
+              status === 'output_limit_exceeded'
+                ? status
+                : 'internal_error',
             stdout,
             stderr,
             compileOutput: '',
@@ -229,6 +278,7 @@ export class PythonBrowserRunner implements BrowserLanguageRunner {
 
       worker.onerror = (err) => {
         done({
+          executionId,
           status: 'internal_error',
           stdout,
           stderr: err.message,
@@ -241,6 +291,7 @@ export class PythonBrowserRunner implements BrowserLanguageRunner {
 
       worker.postMessage({
         type: 'run',
+        executionId,
         baseUrl: getAppBaseUrl(),
         files: request.files,
         entryFile,

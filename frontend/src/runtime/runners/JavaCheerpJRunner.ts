@@ -1,3 +1,4 @@
+import { generateExecutionId } from '../executionContext';
 import {
   createSharedStdinWriter,
   DEFAULT_STDIN_SAB_BYTES,
@@ -17,36 +18,99 @@ import type {
 const DEFAULT_TIMEOUT_MS = 15000;
 const DEFAULT_MAX_OUTPUT_BYTES = 256 * 1024;
 
+const MAIN_METHOD_REGEX =
+  /\bpublic\s+static\s+void\s+main\s*\(\s*String\b|\bstatic\s+public\s+void\s+main\s*\(\s*String\b/;
+
+function normalizePath(path: string): string {
+  return path.replace(/\\/g, '/').replace(/^\/+/, '');
+}
+
+function stripJavaCommentsAndStrings(source: string): string {
+  return source.replace(
+    /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\/[^\n]*|\/\*[\s\S]*?\*\//g,
+    (match) => (match.startsWith('/') ? ' ' : match),
+  );
+}
+
+export function extractJavaClassNameFromSource(file: VirtualFileEntry): string {
+  const cleaned = stripJavaCommentsAndStrings(file.content);
+  const pkgMatch = cleaned.match(/^\s*package\s+([A-Za-z_][\w.]*)\s*;/m);
+  const pkgPrefix = pkgMatch?.[1] ? `${pkgMatch[1]}.` : '';
+
+  const classRegex = /\b(?:(?:public|final|abstract|static)\s+)*class\s+([A-Za-z_]\w*)\b/g;
+  const classes: Array<{ name: string; index: number }> = [];
+  let match: RegExpExecArray | null;
+  while ((match = classRegex.exec(cleaned)) !== null) {
+    classes.push({ name: match[1]!, index: match.index });
+  }
+
+  const mainMatch = MAIN_METHOD_REGEX.exec(cleaned);
+  if (mainMatch && classes.length > 0) {
+    // Pick the nearest enclosing/preceding class declaration before `main`
+    let candidate = classes[0]!;
+    for (const cls of classes) {
+      if (cls.index <= mainMatch.index) {
+        candidate = cls;
+      } else {
+        break;
+      }
+    }
+    return `${pkgPrefix}${candidate.name}`;
+  }
+
+  const publicClass = cleaned.match(/\bpublic\s+(?:final\s+|abstract\s+)?class\s+([A-Za-z_]\w*)\b/);
+  if (publicClass?.[1]) {
+    return `${pkgPrefix}${publicClass[1]}`;
+  }
+
+  if (classes.length === 1) {
+    return `${pkgPrefix}${classes[0]!.name}`;
+  }
+
+  const norm = normalizePath(file.path);
+  const slash = norm.lastIndexOf('/');
+  const base = (slash >= 0 ? norm.slice(slash + 1) : norm).replace(/\.java$/i, '');
+  return `${pkgPrefix}${base}`;
+}
+
+export function resolveJavaExecutionTarget(
+  files: VirtualFileEntry[],
+  preferredEntry?: string,
+): { entryFile: string; mainClass: string } | null {
+  const javaFiles = files.filter((f) => normalizePath(f.path).toLowerCase().endsWith('.java'));
+  if (javaFiles.length === 0) return null;
+
+  if (preferredEntry) {
+    const targetNorm = normalizePath(preferredEntry).toLowerCase();
+    const exact = javaFiles.find((f) => normalizePath(f.path).toLowerCase() === targetNorm);
+    if (!exact) return null;
+    return {
+      entryFile: normalizePath(exact.path),
+      mainClass: extractJavaClassNameFromSource(exact),
+    };
+  }
+
+  const withMain = javaFiles.find((f) => MAIN_METHOD_REGEX.test(stripJavaCommentsAndStrings(f.content)));
+  if (withMain) {
+    return {
+      entryFile: normalizePath(withMain.path),
+      mainClass: extractJavaClassNameFromSource(withMain),
+    };
+  }
+
+  const namedMain = javaFiles.find((f) => /(^|\/)Main\.java$/i.test(normalizePath(f.path)));
+  const selected = namedMain ?? javaFiles[0]!;
+  return {
+    entryFile: normalizePath(selected.path),
+    mainClass: extractJavaClassNameFromSource(selected),
+  };
+}
+
 export function detectJavaMainClass(
   files: VirtualFileEntry[],
   preferredEntry?: string,
 ): string | null {
-  const javaFiles = files.filter((f) => f.path.toLowerCase().endsWith('.java'));
-  if (javaFiles.length === 0) return null;
-
-  const toClassName = (file: VirtualFileEntry): string => {
-    const slash = file.path.lastIndexOf('/');
-    const base = (slash >= 0 ? file.path.slice(slash + 1) : file.path).replace(/\.java$/i, '');
-    const pkgMatch = file.content.match(/^\s*package\s+([A-Za-z_][\w.]*)\s*;/m);
-    return pkgMatch?.[1] ? `${pkgMatch[1]}.${base}` : base;
-  };
-
-  if (preferredEntry) {
-    const exact = javaFiles.find(
-      (f) => f.path.toLowerCase() === preferredEntry.toLowerCase(),
-    );
-    if (exact) return toClassName(exact);
-  }
-
-  const mainRegex =
-    /\bpublic\s+static\s+void\s+main\s*\(\s*String\b|\bstatic\s+public\s+void\s+main\s*\(\s*String\b/;
-  const withMain = javaFiles.find((f) => mainRegex.test(f.content));
-  if (withMain) return toClassName(withMain);
-
-  const namedMain = javaFiles.find((f) => /(^|\/)Main\.java$/i.test(f.path));
-  if (namedMain) return toClassName(namedMain);
-
-  return toClassName(javaFiles[0]!);
+  return resolveJavaExecutionTarget(files, preferredEntry)?.mainClass ?? null;
 }
 
 function getWorkerUrl(): string {
@@ -61,6 +125,8 @@ export class JavaCheerpJRunner implements BrowserLanguageRunner {
 
   startInteractive(
     request: {
+      executionId?: string;
+      projectId?: string;
       files: VirtualFileEntry[];
       entryFile?: string;
       timeoutMs?: number;
@@ -68,11 +134,26 @@ export class JavaCheerpJRunner implements BrowserLanguageRunner {
     },
     callbacks: BrowserInteractiveCallbacks,
   ): BrowserInteractiveSession {
-    const mainClass = detectJavaMainClass(request.files, request.entryFile);
-    if (!mainClass) {
-      callbacks.onStderr('No .java source files found in project.\n');
-      callbacks.onExit({ status: 'error', exitCode: 1, durationMs: 0, truncated: false });
+    const executionId = request.executionId ?? generateExecutionId('java');
+    const projectId = request.projectId ?? 'default';
+    const target = resolveJavaExecutionTarget(request.files, request.entryFile);
+
+    if (!target) {
+      const missingMsg = request.entryFile
+        ? `Java source file not found: ${request.entryFile}\n`
+        : 'No .java source files found in project.\n';
+      callbacks.onStderr(executionId, missingMsg);
+      callbacks.onExit({
+        executionId,
+        status: 'error',
+        exitCode: 1,
+        durationMs: 0,
+        truncated: false,
+      });
       return {
+        executionId,
+        projectId,
+        entryFile: request.entryFile,
         writeStdin: () => undefined,
         closeStdin: () => undefined,
         stop: () => undefined,
@@ -101,7 +182,7 @@ export class JavaCheerpJRunner implements BrowserLanguageRunner {
       finished = true;
       if (timeoutTimer !== null) window.clearTimeout(timeoutTimer);
       worker.terminate();
-      callbacks.onExit({ status, exitCode, durationMs, truncated });
+      callbacks.onExit({ executionId, status, exitCode, durationMs, truncated });
     };
 
     const armRunTimeout = () => {
@@ -114,21 +195,23 @@ export class JavaCheerpJRunner implements BrowserLanguageRunner {
     worker.onmessage = (event: MessageEvent<Record<string, unknown>>) => {
       if (finished) return;
       const msg = event.data;
+      if (msg.executionId !== executionId) return;
+
       if (msg.type === 'status') {
         const status = msg.status as BrowserExecStatus;
-        callbacks.onStatus(status, msg.message as string | undefined);
+        callbacks.onStatus(executionId, status, msg.message as string | undefined);
         if (status === 'running') {
           armRunTimeout();
         }
       } else if (msg.type === 'compile_error') {
-        callbacks.onStderr(String(msg.output ?? 'Java compilation failed.\n'));
+        callbacks.onStderr(executionId, String(msg.output ?? 'Java compilation failed.\n'));
         finish('compilation_error', 1, Number(msg.durationMs ?? 0), false);
       } else if (msg.type === 'stdout') {
-        callbacks.onStdout(String(msg.data ?? ''));
+        callbacks.onStdout(executionId, String(msg.data ?? ''));
       } else if (msg.type === 'stderr') {
-        callbacks.onStderr(String(msg.data ?? ''));
+        callbacks.onStderr(executionId, String(msg.data ?? ''));
       } else if (msg.type === 'waiting_stdin') {
-        callbacks.onWaitingForInput?.();
+        callbacks.onWaitingForInput?.(executionId);
       } else if (msg.type === 'exit') {
         finish(
           msg.status as BrowserExecStatus,
@@ -140,26 +223,33 @@ export class JavaCheerpJRunner implements BrowserLanguageRunner {
     };
 
     worker.onerror = (err) => {
-      callbacks.onStderr(`Java worker error: ${err.message}\n`);
+      if (finished) return;
+      callbacks.onStderr(executionId, `Java worker error: ${err.message}\n`);
       finish('error', 1, Math.round(performance.now() - startedAt), false);
     };
 
     if (!sab) {
       callbacks.onStderr(
+        executionId,
         '[Notice] SharedArrayBuffer unavailable (crossOriginIsolated is false); interactive Java stdin requires COOP/COEP headers.\n',
       );
     }
 
     worker.postMessage({
       type: 'run',
+      executionId,
       files: request.files,
-      mainClass,
+      entryFile: target.entryFile,
+      mainClass: target.mainClass,
       maxOutputBytes,
       sab,
       bufferedStdin: '',
     });
 
     return {
+      executionId,
+      projectId,
+      entryFile: target.entryFile,
       writeStdin: (line: string) => {
         stdinWriter?.pushInput(line);
       },
@@ -173,12 +263,18 @@ export class JavaCheerpJRunner implements BrowserLanguageRunner {
   }
 
   runBatch(request: BrowserBatchRequest): Promise<BrowserBatchResult> {
-    const mainClass = detectJavaMainClass(request.files, request.entryFile);
-    if (!mainClass) {
+    const executionId = request.executionId ?? generateExecutionId('java_batch');
+    const target = resolveJavaExecutionTarget(request.files, request.entryFile);
+
+    if (!target) {
+      const missingMsg = request.entryFile
+        ? `Java source file not found: ${request.entryFile}`
+        : 'No .java source files found in project.';
       return Promise.resolve({
+        executionId,
         status: 'internal_error',
         stdout: '',
-        stderr: 'No .java source files found in project.',
+        stderr: missingMsg,
         compileOutput: '',
         exitCode: 1,
         durationMs: 0,
@@ -205,6 +301,7 @@ export class JavaCheerpJRunner implements BrowserLanguageRunner {
 
       let timer = window.setTimeout(() => {
         done({
+          executionId,
           status: 'timeout',
           stdout,
           stderr: stderr || 'Java runtime/compiler timed out.',
@@ -216,11 +313,15 @@ export class JavaCheerpJRunner implements BrowserLanguageRunner {
       }, 90000);
 
       worker.onmessage = (event: MessageEvent<Record<string, unknown>>) => {
+        if (settled) return;
         const msg = event.data;
+        if (msg.executionId !== executionId) return;
+
         if (msg.type === 'status' && msg.status === 'running') {
           window.clearTimeout(timer);
           timer = window.setTimeout(() => {
             done({
+              executionId,
               status: 'timeout',
               stdout,
               stderr: stderr || `Timed out after ${timeoutMs}ms`,
@@ -233,6 +334,7 @@ export class JavaCheerpJRunner implements BrowserLanguageRunner {
         } else if (msg.type === 'compile_error') {
           const out = String(msg.output ?? 'Java compilation failed.');
           done({
+            executionId,
             status: 'compilation_error',
             stdout: '',
             stderr: out,
@@ -248,6 +350,7 @@ export class JavaCheerpJRunner implements BrowserLanguageRunner {
         } else if (msg.type === 'exit') {
           const status = msg.status as BrowserBatchResult['status'];
           done({
+            executionId,
             status:
               status === 'completed' ||
               status === 'runtime_error' ||
@@ -266,6 +369,7 @@ export class JavaCheerpJRunner implements BrowserLanguageRunner {
 
       worker.onerror = (err) => {
         done({
+          executionId,
           status: 'internal_error',
           stdout,
           stderr: err.message,
@@ -278,8 +382,11 @@ export class JavaCheerpJRunner implements BrowserLanguageRunner {
 
       worker.postMessage({
         type: 'run',
+        executionId,
         files: request.files,
-        mainClass,
+        entryFile: target.entryFile,
+        mainClass: target.mainClass,
+        compileOnly: Boolean(request.compileOnly),
         maxOutputBytes,
         bufferedStdin: request.stdin,
       });
